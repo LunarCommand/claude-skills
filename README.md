@@ -33,7 +33,7 @@ that's all you want.
 ## How the skills fit together
 
 Each skill stands alone, but they were built as one loop: decide, build, break
-it yourself, then answer the humans.
+it yourself, answer the humans, then gather the evidence before it ships.
 
 ```mermaid
 flowchart TD
@@ -48,10 +48,12 @@ flowchart TD
     pr(["open the PR"])
     prr["<b>/lunar:pr-review</b><br/><i>triage review comments one at a time</i>"]
     g3{{"GATE 3 &nbsp; approve each reply before it posts"}}
+    qa["<b>/lunar:qa-plan</b><br/>writes _qa/&lt;slug&gt;-qa.md<br/><i>the checks to work through before it ships,<br/>each with the evidence it needs</i>"]
     merge(["merge"])
     tasks["<b>/lunar:gh-tasks</b><br/><i>what's next, and what got deferred<br/>on a board that outlives the machine</i>"]
 
-    idea --> fp1 --> g1 --> fp2 --> g2 --> impl --> adv --> pr --> prr --> g3 --> merge
+    idea --> fp1 --> g1 --> fp2 --> g2 --> impl --> adv --> pr --> prr --> g3
+    g3 --> qa --> merge
     impl --- dbg
     merge --> tasks --> idea
 
@@ -59,7 +61,7 @@ flowchart TD
     classDef gate fill:#5c3a1a,stroke:#c98b3a,stroke-width:2px,color:#fdf0dd
     classDef artifact fill:#3a3a3a,stroke:#888,color:#eee
 
-    class fp1,fp2,impl,adv,prr,dbg,tasks skill
+    class fp1,fp2,impl,adv,prr,qa,dbg,tasks skill
     class g1,g2,g3 gate
     class idea,pr,merge artifact
 ```
@@ -196,6 +198,36 @@ scores it for you — choosing the edit and reading the result stay yours, exact
 as on the manual path. What the scoped path adds is the shortlist and the safe
 place to work. There is no coverage map either: you pick the lines that carry
 real risk.
+
+#### `/lunar:qa-plan` — what to check before it ships
+
+**Use it for:** a built change you are about to deploy — a PR, a branch, a
+release — when you want a checklist to work through and evidence that it works,
+not only a green CI run.
+
+```
+/lunar:qa-plan PR #123
+/lunar:qa-plan what should I test before releasing v1.5.0
+/lunar:qa-plan this branch, with _plans/csv-export-plan.md as context
+```
+
+It reads the change, and the feature plan if there is one, then asks up to four
+questions before anything runs: the target, which kinds of check to look for,
+the acceptance criteria when no plan states them, and where you can actually
+verify. Independent lenses then propose checks — does it work, edge cases,
+failure modes, what it might break, and the deploy itself when the change
+carries config or a migration — and each check has to survive refutation before
+it is kept.
+
+The result is `_qa/<slug>-qa.md`. Every check says what to do, whether an agent
+or a human can run it, and what counts as evidence that it passed, and its result
+line starts as `not run`. A matrix shows which surface and kind of check each one
+covers, and says `not assessed` wherever nobody looked. It proposes a risk order
+and waits for you to set it.
+
+It never runs a check and never marks one passed: you, or an agent you point at a
+check, record the result with its evidence. It runs a multi-agent workflow, so
+read [what it costs](#what-an-adversarial-review-costs) too.
 
 #### `/lunar:pr-review` — work through review comments
 
@@ -366,7 +398,7 @@ anything here.
 ## Prerequisites
 
 Claude Code, plus whatever the skills you actually use shell out to. You get all
-eight either way — nothing here is installed piecemeal — so a missing dependency
+nine either way — nothing here is installed piecemeal — so a missing dependency
 only matters when you reach for that skill:
 
 | Skill | Needs |
@@ -379,13 +411,14 @@ only matters when you reach for that skill:
 | **adversarial-review** | nothing beyond Claude Code |
 | **feature-planning** | nothing beyond Claude Code |
 | **mutation-test** | nothing beyond Claude Code |
+| **qa-plan** | nothing beyond Claude Code; `gh` to name a PR as the target |
 
 Each script checks its own dependencies first and names what's missing, rather
 than failing partway through a query.
 
 ## Install
 
-Everything here is one plugin, `lunar`. Installing it gets all eight skills,
+Everything here is one plugin, `lunar`. Installing it gets all nine skills,
 and each is invoked as `/lunar:<name>`.
 
 There are two ways to point Claude Code at it, and **you can only have one at a
@@ -461,7 +494,7 @@ Per-project config is separate again — see [Per-project setup](#per-project-se
 
 ### Checking it worked
 
-Type `/lunar:` in a session; the eight skills should complete. If they do not, the
+Type `/lunar:` in a session; the nine skills should complete. If they do not, the
 plugin is not loaded, and no amount of permission tinkering will help.
 
 `which hdx_query.sh` is **not** a useful test. Claude Code puts the plugin's `bin/`
@@ -684,6 +717,12 @@ different things and running both means one round of fixes rather than two.
 What is not worth it: a single-file change, anything you would call trivial, or
 re-running it after a small fix. For a single file it runs inline and cheaply —
 scope it to the file rather than the PR when that is all you need.
+
+**`/lunar:qa-plan` costs the same way**, and its ceiling is fixed: at most five
+lenses each proposing up to six checks, one merge, then three verifiers for each
+distinct check that survives the merge (two for a low-tier one). Its scope
+questions come before any of that, so a wrong target or a wrong set of lenses is
+caught while it still costs one answer.
 
 ## When *not* to use this
 

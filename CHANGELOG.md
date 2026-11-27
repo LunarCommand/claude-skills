@@ -35,6 +35,27 @@ This project follows [Keep a Changelog](https://keepachangelog.com/) loosely and
   when the plan's content does. A plan with no ticks hashes as it did before; an
   approved plan already under way needs its hash recorded once more.
 
+### qa-plan
+
+- **New skill: a QA plan to work through before deploying.** `/lunar:qa-plan`
+  takes a built change — a PR, a branch or a release range — and writes
+  `_qa/<slug>-qa.md`: the checks someone runs before deploying it, manual ones
+  included. Each says what to do, whether an agent or a human can run it, what
+  counts as evidence that it passed, and carries a result line that starts as
+  `not run`. It never runs a check and never marks one passed.
+
+  Before anything runs it confirms scope in at most four questions: the target,
+  which kinds of check to look for, the acceptance criteria when no feature plan
+  states them, and where you can actually verify. A lens per kind of check —
+  does it work, edge cases, failure modes, regression, and the deploy itself
+  when the change carries config or a migration — proposes checks in parallel,
+  and every check has to survive refutation from three angles. A lens that was
+  left out or failed shows as `not assessed` in the coverage matrix, never as an
+  empty cell. The risk order is proposed, and you set it.
+
+  `feature-planning`, `adversarial-review` and `mutation-test` each gain one line
+  saying when to reach for it instead.
+
 ### Repository
 
 - **`validate.sh` runs the resolver instead of only checking its spelling.**
@@ -52,6 +73,11 @@ This project follows [Keep a Changelog](https://keepachangelog.com/) loosely and
   runs it on macOS too, so the command is proven on that awk as well. The
   sentences describing which checks are syntactic no longer list the
   exceptions by name, since each new one made the list wrong.
+
+- **The refutation-mandate parity check covers three engines.** `qa-plan`'s
+  engine carries the same four mandates as `adversarial-review`'s two, copied
+  verbatim because the Workflow runtime has no imports, and `validate.sh` now
+  requires all three to stay byte-identical.
 
 ## v1.4.0 — 2026-11-26
 

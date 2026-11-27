@@ -25,6 +25,9 @@ This skill establishes the one thing that does discriminate: **break the behavio
 and watch it go red.** Work is not done when it passes. It is done when it has
 been seen to fail for the right reason.
 
+It proves a test bites. For deciding what to check before deploying a change,
+use `qa-plan`; its *Where this sits* table maps all four verification skills.
+
 ## Scope, and what this version does not do
 
 Two paths. **Path A** runs one claim at a time, by hand, mutating the file in
