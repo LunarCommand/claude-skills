@@ -9,10 +9,10 @@ description: >-
   verify this works", "QA this branch", "what could this change break", and
   "give me a checklist to sign off on". It reads a diff, a PR or a release
   range, with any feature plan as context, confirms scope in a few questions,
-  runs independent lenses that each propose one kind of check, refutes every
-  check before keeping it, and writes a QA plan to /_qa/ in which each check
-  says what to do, whether an agent or a human can run it, and what counts as
-  evidence that it passed. Not for finding defects in code (adversarial-review),
+  looks at the change once for each kind of check, asks about anything it
+  cannot work out, and writes a QA plan to /_qa/ in which each check says what
+  to do, whether an agent or a human can run it, and what counts as evidence
+  that it passed. Not for finding defects in code (adversarial-review),
   planning a feature before it exists (feature-planning), or proving a test
   fails when broken (mutation-test).
 ---
@@ -33,6 +33,9 @@ The reader may be a second person verifying the work or the author checking thei
 own. Nothing can enforce the separation, so write every check for someone who did
 not build the change, and never assume a second person exists.
 
+It runs in the current session, with no subagents, because it has to stop and ask
+the user things as it goes, and a subagent cannot.
+
 ## Where this sits
 
 Four skills touch verification. Each answers a different question at a different
@@ -47,8 +50,9 @@ moment:
 
 ## What it never does
 
-- **It never runs a check, a test, or anything else.** It plans and assesses. The
-  person working through the plan, or an agent working for them, runs the checks.
+- **It never runs a check, a test, or any command that changes state.** It reads
+  the change and plans. The person working through the plan, or an agent working
+  for them, runs the checks.
 - **It never marks a check passed.** A result is written only by whoever ran the
   check, and only with its evidence beside it.
 - **It never edits a feature plan.** It reads `/_plans/` and writes nothing but
@@ -61,10 +65,10 @@ moment:
 
 - **The target** — a PR number, a branch, a range (`A..B`), or a release
   (`v1.3.1..v1.4.0`, or "everything since the last tag"). **It must be
-  committed.** This is for work about to ship, and committed work lets every agent
-  run in its own throwaway worktree, where a stray command cannot touch the user's
-  tree. If the user points at uncommitted work, say so and offer to wait while they
-  commit it.
+  committed.** The plan records the two commits it was built from, so every check
+  describes one fixed state of the code, and uncommitted work has no commit to
+  record. If the user points at uncommitted work, say so and offer to wait while
+  they commit it.
 - **A feature plan**, optional. Use the one the user names. Otherwise look in
   `/_plans/` for a plan whose name matches the branch or PR; use it only if exactly
   one does, and say which in the scope questions. With none, the QA plan simply has
@@ -77,12 +81,13 @@ moment:
 1. **Pin the refs.** Resolve the target to a base and a head commit. For a PR,
    `gh pr view <n> --json baseRefName,headRefName,headRefOid` and the merge base of
    the two; for a release, the two tags; for "since the last tag", the highest
-   `v<number>` tag and `HEAD`. Record both shas: the head is `reviewRef` and the base
-   is `baseRef`.
+   `v<number>` tag and `HEAD`. Record both shas. From here on, read every file at
+   the head with `git show <head>:<path>`: the working tree may be on another
+   branch, and a file read from it describes different code.
 2. **Measure the change.** `git diff --stat <base> <head>` and the changed paths.
-   Pass the full diff to the engine when it is small enough to read in one sitting;
-   for a large one, pass the stat and the paths and let the lenses read files at the
-   ref themselves.
+   Read the full diff when it is small enough to hold in one sitting. For a large
+   one, keep the stat and the paths, and open files at the head as each lens needs
+   them.
 3. **Read the feature plan, if there is one, by heading:** `## Success Criteria`,
    `## Test Definitions` and `## Coverage`. A heading that is missing or renamed is
    reported, never guessed at — say which one, and carry on without it.
@@ -113,10 +118,10 @@ Each lens is one kind of check, and the kinds are the matrix's columns:
 Give each proposed lens a one-line reason drawn from this diff, and give `deploy` a
 reason either way: the line that triggers it, or why nothing does.
 
-## Step 3 — Confirm scope before anything runs
+## Step 3 — Confirm scope before any lens
 
-**No agent starts until the user has confirmed the scope.** After the fan-out
-starts, a wrong target or a wrong lens costs the whole run; here it costs one
+**No lens pass starts until the user has confirmed the scope.** Once the passes
+start, a wrong target or a wrong lens wastes all of them; here it costs one
 question.
 
 Ask everything in **one `AskUserQuestion` call of at most four questions**. Each
@@ -140,61 +145,91 @@ choice of its own. If `AskUserQuestion` is unavailable, ask the same questions i
 one message and wait.
 
 This is not a second Gate 1. There is no file of questions and no "answered": the
-user confirms, and the run starts.
+user confirms, and the lens passes start.
 
-## Step 4 — Run the engine
+## Step 4 — Look at the change through each lens
 
-Resolve the engine — never guess its path or glob for it — and copy it into your
-session scratchpad, because the Workflow tool accepts a `scriptPath` only inside
-the working directory and the plugin lives outside every project:
+Take the confirmed lenses one at a time, each as its own pass. A pass asks only its
+own question and starts again from the change, not from what the last pass found.
+Separate passes are what stop the plan becoming one averaged look at the change.
 
-```bash
-src=$(adversarial_review_path.sh qa-plan.workflow.js)
-cp "$src" "<your scratchpad dir>/qa-plan.workflow.js"
-```
+- **`works`** — for each acceptance criterion, what shows it is met in a running
+  system rather than in a mocked test: the command to run, the request to send, the
+  row to query, the screen to look at. A criterion you cannot turn into a check is
+  still recorded, as a check whose title says what is missing for it to be
+  verifiable.
+- **`edges`** — for each behaviour the change adds or alters, the inputs and states
+  at its boundaries: empty, maximum, malformed, duplicated, first run, re-run,
+  concurrent use, unusual characters, time zones, missing permissions. Only
+  boundaries this change reaches, each naming the line that makes it one.
+- **`failure`** — for each thing the change depends on (a service, a file, a config
+  value, a network call, a database, a migration), what happens when it is missing,
+  slow, wrong, or fails halfway through. The check forces that failure and observes
+  the error a user sees, what is logged, and what state is left behind.
+- **`regression`** — the callers, shared code, configuration, data and
+  documentation the change reaches indirectly. Search for callers at the head
+  rather than guessing, and for each one at real risk, the check that shows its old
+  behaviour still holds.
+- **`deploy`** — what can go wrong in shipping the change even if its code is
+  right: migrations and their order, configuration and environment variables that
+  must exist, feature flags, version numbers, caches, and how it would be rolled
+  back. Checks made before or during the deploy, each saying how you would know it
+  had gone wrong.
 
-Then call the Workflow tool with the copy's path:
+For each check, note what the template asks for:
 
-```
-Workflow({
-  scriptPath: "<the scratchpad copy>",
-  args: {
-    scope: "<the confirmed target, e.g. 'PR #123' or 'v1.3.1..v1.4.0'>",
-    context: "<the diff or its stat, the changed paths, and what Step 1 read>",
-    criteria: "<each criterion with its ID, marked stated (and its source) or derived>",
-    plan: "<the plan's Test Definitions and Coverage, or empty>",
-    axes: { surfaces: [<the surfaces>], environments: [<the confirmed environments>] },
-    lenses: [<the confirmed lens keys>],
-    isolate: true,
-    reviewRef: "<head sha>",
-    baseRef: "<base sha>"
-  }
-})
-```
+- **What to check**, in a phrase.
+- **Kind, surface and environment**, from the lists Steps 1 and 3 settled.
+- **Who** — `agent` only if an agent with a shell, this repository and the tools
+  the user named could do it end to end and read the result; otherwise `human`.
+  It is a first guess. Whoever works through the plan has the final say.
+- **Steps** concrete enough for someone who did not build the change.
+- **Evidence** that can be observed: output, a row, a status code, a screen. Never
+  "it works" or "no errors".
+- **The file and line** of the change it covers, and **the criterion** it serves.
+- **The risk** if nobody checks it.
+- **A test that already proves it**, only if a search at the head found one. Never
+  name a test you did not find.
 
-The worktrees are cut from the default branch, so `reviewRef` is what delivers the
-change to the agents. Pass it every time.
+Six checks a lens is usually plenty. `works` adds one for each criterion on top,
+because every criterion needs a check. A lens with nothing to propose is an honest
+result: record it as `ran, nothing proposed`, which is not the same as a lens that
+never ran.
 
-## Step 5 — Write the QA plan
+Record each lens's outcome as you go. If the user stops a pass part way, that lens
+is `not completed`, and its column reads `not assessed`.
+
+**Then merge.** Where two passes proposed the same check in different words, keep
+one, with the most concrete steps and the most observable evidence, and give it
+every kind it came from. Each kind is a column of the matrix, and a kind dropped
+here reads as a lens that found nothing. Never merge checks that verify different
+things or serve different criteria.
+
+**Then check the criteria.** Every criterion should now have at least one check. One
+that has none is written into the file as uncovered and named in your summary.
+
+## Step 5 — Ask about what you could not work out
+
+The passes turn up things the repository does not say: how to reach an
+environment, which credentials or test accounts exist, what seed data looks like,
+whether a service runs locally, what a screen should show. Ask about them now,
+before writing anything. An answer here makes a check someone can actually do; the
+same gap written down as `Unknown` makes one nobody can.
+
+Ask only what changes a check: its steps, its evidence, or who can run it. Use
+`AskUserQuestion`, at most four questions per call, grouped by topic. Put the
+option you would pick first, labelled `(Recommended)`; where you cannot recommend,
+put first the option that needs the user's knowledge and mark nothing. Fold each
+answer into the checks it affects. Whatever the user does not know goes into
+Preconditions as `Unknown`, naming the checks it holds up.
+
+When there is nothing to ask, say so and go straight to writing.
+
+## Step 6 — Write the QA plan
 
 Write to **`/_qa/<slug>-qa.md`**, creating `/_qa/` if it does not exist. The slug
 comes from the branch, the PR or the release: `fix-login-timeout`,
 `release-v1-4-0`.
-
-Before writing, read what the engine returned:
-
-- **`lenses`** — every lens with its status. One that was `left-out` or `failed`
-  means nobody looked, and its matrix column must say `not assessed`.
-- **`checks`** — each carries `kinds`, every kind its merged cluster came from,
-  and is listed in the matrix under each of them. Map each check's `criterion`
-  back to the criteria: one that no check covers must say so in the file and be
-  named in your summary, because a criterion nobody checks otherwise vanishes.
-- **`unverified`** — checks no verifier returned a verdict on. They are neither
-  confirmed nor refuted: include them, marked as unverified, rather than dropping
-  real checks on an outage.
-- **`refuted`** — checks killed by refutation, each with its reasons. Read them
-  before trusting them; a refutation resting on file contents read from the wrong
-  tree has killed real findings before. Report the count and anything you revived.
 
 **Every template here marks who each line is for, and the three markers are the
 whole rule:**
@@ -215,9 +250,9 @@ whole rule:**
 
 | Lens | Outcome |
 | --- | --- |
-| works | <ran, n proposed, k kept / ran, nothing proposed / left out by you / failed> |
+| works | <ran, n checks / ran, nothing proposed / left out by you / not completed> |
 
-_(One row per lens, all five, whether or not it ran. "Kept" counts the checks that
+_(One row per lens, all five, whether or not it ran. The count is of checks that
 carry that kind after the merge.)_
 
 ## Acceptance Criteria
@@ -231,7 +266,7 @@ one never reads as stated, and one no check covers says so.)_
 - **Environments:** <each environment, with where the repo states it>
 - **Access:** <credentials, database access, services that must be running>
 - **Setup:** <seed data, flags, and how to get the change in front of you>
-- **Unknown:** <anything the run could not determine, or "None">
+- **Unknown:** <what the user did not know, and the checks it holds up, or "None">
 
 ## Checks
 
@@ -245,10 +280,10 @@ one never reads as stated, and one no check covers says so.)_
 - **Already proven by:** <`path/to/test`, so run it / "nothing found">
 - **Result:** not run
 
-_(One block per check, in the order Risk Ranking sets. A check no verifier judged
-gets `(unverified)` after its title. The Result line changes only when someone
-records what happened: `passed — <evidence>`, `failed — <what happened>`, or
-`blocked — <why>`. Never write `passed` without the evidence beside it.)_
+_(One block per check. Put checks that share setup next to each other, so whoever
+works through the plan does the setup once. The Result line changes only when
+someone records what happened: `passed — <evidence>`, `failed — <what happened>`,
+or `blocked — <why>`. Never write `passed` without the evidence beside it.)_
 
 ## Coverage Matrix
 
@@ -256,8 +291,8 @@ _(One table per environment. Rows are the surfaces and columns the kinds of chec
 and a check appears under every kind it carries. A cell lists the QA IDs that
 cover it; `none proposed` when that kind's lens ran and proposed nothing for that
 surface; `—` when the change does not touch that surface; or `not assessed` when
-that kind's lens was left out or failed. Never leave a cell blank: blank reads as
-checked and empty.)_
+that kind's lens was left out or not completed. Never leave a cell blank: blank
+reads as checked and empty.)_
 
 **<environment>**
 
@@ -269,12 +304,6 @@ checked and empty.)_
 | config | <cell> | <cell> | <cell> | <cell> | <cell> |
 | scripts | <cell> | <cell> | <cell> | <cell> | <cell> |
 | docs | <cell> | <cell> | <cell> | <cell> | <cell> |
-
-## Risk Ranking
-**Proposed:** <QA IDs, highest risk first>
-
-_(Becomes **Set by you:** with the order the user gives, once they give it. Never
-write it before they do.)_
 
 ## Gaps Against the Feature Plan
 - <a check or criterion the plan's tests do not cover> → <the plan section it belongs in>
@@ -290,31 +319,28 @@ passed, <f> failed, <b> blocked, <r> not run`, and `Complete — <p> passed, <f>
 failed, <b> blocked` when nothing is left to run.)_
 ```
 
-## Step 6 — Set the ranking
-
-The order is the one thing a lens cannot decide: it proposes candidates, and what
-must pass before a release is the user's call. Present the proposed order, one line
-per check with its risk, and **stop**. When the user gives an order, or keeps the
-proposed one, write it as **Set by you:**, reorder the check blocks to match, and
-tell them the plan is ready to work through.
+Then tell the user where the file is, how many checks it holds and how many of
+those an agent could run, any criterion no check covers, and anything left
+`Unknown`. The plan is ready to work through.
 
 ## Recording results
 
 Whoever works through the plan records each result on its `**Result:**` line,
 editing the file or telling an agent to. An agent asked to run a check runs only
-that check and writes what it saw. The skill itself never marks a check passed, and
-a `passed` with no evidence beside it is not a result.
+that check and writes what it saw: for a command, the command and its output. A
+`passed` with no evidence beside it is not a result.
 
 ## Rules
 
-- **Never run anything.** Every agent is read-only, and the skill executes no
-  check, test or command that changes state.
+- **Run nothing that changes state.** Reading the change with `git` and `gh` is all
+  this skill runs. It executes no check and no test.
 - **Never claim coverage nobody found.** A check names an existing test only if a
-  search at the reviewed ref found it, and no check reads as passed without
-  recorded evidence.
+  search at the head found it, and no check reads as passed without recorded
+  evidence.
 - **A derived acceptance criterion is always marked derived.**
-- **No agent before the scope is confirmed** — Step 3, every time.
+- **No lens pass before the scope is confirmed** — Step 3, every time.
+- **Ask before writing anything down as unknown** — Step 5.
 - **A lens that did not run is `not assessed`**, never an empty cell.
-- **The ranking is proposed by the skill and set by the user.**
 - **Write only `/_qa/<slug>-qa.md`.** Never edit a feature plan.
-- **The target must be committed**, so every agent can run in its own worktree.
+- **The target must be committed**, so the plan names the commits its checks
+  describe.

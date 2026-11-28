@@ -212,22 +212,22 @@ not only a green CI run.
 ```
 
 It reads the change, and the feature plan if there is one, then asks up to four
-questions before anything runs: the target, which kinds of check to look for,
+questions before going further: the target, which kinds of check to look for,
 the acceptance criteria when no plan states them, and where you can actually
-verify. Independent lenses then propose checks — does it work, edge cases,
-failure modes, what it might break, and the deploy itself when the change
-carries config or a migration — and each check has to survive refutation before
-it is kept.
+verify. It then looks at the change once for each kind of check — does it work,
+edge cases, failure modes, what it might break, and the deploy itself when the
+change carries config or a migration. Before writing anything, it asks you about
+whatever the repository does not say, such as how to reach an environment or
+which test accounts exist.
 
 The result is `_qa/<slug>-qa.md`. Every check says what to do, whether an agent
 or a human can run it, and what counts as evidence that it passed, and its result
 line starts as `not run`. A matrix shows which surface and kind of check each one
-covers, and says `not assessed` wherever nobody looked. It proposes a risk order
-and waits for you to set it.
+covers, and says `not assessed` wherever nobody looked.
 
 It never runs a check and never marks one passed: you, or an agent you point at a
-check, record the result with its evidence. It runs a multi-agent workflow, so
-read [what it costs](#what-an-adversarial-review-costs) too.
+check, record the result with its evidence. It works in your session, with no
+subagents.
 
 #### `/lunar:pr-review` — work through review comments
 
@@ -717,15 +717,6 @@ different things and running both means one round of fixes rather than two.
 What is not worth it: a single-file change, anything you would call trivial, or
 re-running it after a small fix. For a single file it runs inline and cheaply —
 scope it to the file rather than the PR when that is all you need.
-
-**`/lunar:qa-plan` costs the same way**, and its ceiling is known before it
-starts: at most five lenses each proposing up to six checks, plus one more from
-the `works` lens for each acceptance criterion, then one merge, then three
-verifiers for each distinct check that survives the merge (two for a low-tier
-one). A release-sized run in this repository used 56 agents and about 3.5
-million tokens, which puts it at the top of an adversarial review's range. Its
-scope questions come before any of that, so a wrong target or a wrong set of
-lenses is caught while it still costs one answer.
 
 ## When *not* to use this
 

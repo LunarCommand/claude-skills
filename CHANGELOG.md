@@ -41,19 +41,20 @@ This project follows [Keep a Changelog](https://keepachangelog.com/) loosely and
   takes a built change — a PR, a branch or a release range — and writes
   `_qa/<slug>-qa.md`: the checks someone runs before deploying it, manual ones
   included. Each says what to do, whether an agent or a human can run it, what
-  counts as evidence that it passed, and carries a result line that starts as
-  `not run`. It never runs a check and never marks one passed.
+  counts as evidence that it passed, and the risk if nobody checks it, and
+  carries a result line that starts as `not run`. It never runs a check and
+  never marks one passed.
 
-  Before anything runs it confirms scope in at most four questions: the target,
+  Before going further it confirms scope in at most four questions: the target,
   which kinds of check to look for, the acceptance criteria when no feature plan
-  states them, and where you can actually verify. A lens per kind of check —
-  does it work, edge cases, failure modes, regression, and the deploy itself
-  when the change carries config or a migration — proposes checks in parallel,
-  and every check has to survive refutation from three angles. Every acceptance
-  criterion gets at least one check, and one that none covers says so. A lens
-  that was left out or failed shows as `not assessed` in the coverage matrix, and
-  one that looked and found nothing as `none proposed`, never as an empty cell.
-  The risk order is proposed, and you set it.
+  states them, and where you can actually verify. It then looks at the change
+  once per kind of check — does it work, edge cases, failure modes, regression,
+  and the deploy itself when the change carries config or a migration — and
+  asks you about anything the repository does not say before it writes the
+  file. Every acceptance criterion gets at least one check, and one that none
+  covers says so. A lens that was left out shows as `not assessed` in the
+  coverage matrix, and one that looked and found nothing as `none proposed`,
+  never as an empty cell. It all happens in your session, with no subagents.
 
   `feature-planning`, `adversarial-review` and `mutation-test` each gain one line
   saying when to reach for it instead.
@@ -76,10 +77,9 @@ This project follows [Keep a Changelog](https://keepachangelog.com/) loosely and
   sentences describing which checks are syntactic no longer list the
   exceptions by name, since each new one made the list wrong.
 
-- **The refutation-mandate parity check covers three engines.** `qa-plan`'s
-  engine carries the same four mandates as `adversarial-review`'s two, copied
-  verbatim because the Workflow runtime has no imports, and `validate.sh` now
-  requires all three to stay byte-identical.
+- **The refutation-mandate parity check names its engines in one list**, which
+  both the missing-file guard and the comparison read, so adding an engine is a
+  one-line change.
 
 ## v1.4.0 — 2026-11-26
 
