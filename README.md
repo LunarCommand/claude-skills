@@ -718,11 +718,14 @@ What is not worth it: a single-file change, anything you would call trivial, or
 re-running it after a small fix. For a single file it runs inline and cheaply —
 scope it to the file rather than the PR when that is all you need.
 
-**`/lunar:qa-plan` costs the same way**, and its ceiling is fixed: at most five
-lenses each proposing up to six checks, one merge, then three verifiers for each
-distinct check that survives the merge (two for a low-tier one). Its scope
-questions come before any of that, so a wrong target or a wrong set of lenses is
-caught while it still costs one answer.
+**`/lunar:qa-plan` costs the same way**, and its ceiling is known before it
+starts: at most five lenses each proposing up to six checks, plus one more from
+the `works` lens for each acceptance criterion, then one merge, then three
+verifiers for each distinct check that survives the merge (two for a low-tier
+one). A release-sized run in this repository used 56 agents and about 3.5
+million tokens, which puts it at the top of an adversarial review's range. Its
+scope questions come before any of that, so a wrong target or a wrong set of
+lenses is caught while it still costs one answer.
 
 ## When *not* to use this
 

@@ -49,9 +49,11 @@ This project follows [Keep a Changelog](https://keepachangelog.com/) loosely and
   states them, and where you can actually verify. A lens per kind of check —
   does it work, edge cases, failure modes, regression, and the deploy itself
   when the change carries config or a migration — proposes checks in parallel,
-  and every check has to survive refutation from three angles. A lens that was
-  left out or failed shows as `not assessed` in the coverage matrix, never as an
-  empty cell. The risk order is proposed, and you set it.
+  and every check has to survive refutation from three angles. Every acceptance
+  criterion gets at least one check, and one that none covers says so. A lens
+  that was left out or failed shows as `not assessed` in the coverage matrix, and
+  one that looked and found nothing as `none proposed`, never as an empty cell.
+  The risk order is proposed, and you set it.
 
   `feature-planning`, `adversarial-review` and `mutation-test` each gain one line
   saying when to reach for it instead.

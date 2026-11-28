@@ -185,6 +185,10 @@ Before writing, read what the engine returned:
 
 - **`lenses`** — every lens with its status. One that was `left-out` or `failed`
   means nobody looked, and its matrix column must say `not assessed`.
+- **`checks`** — each carries `kinds`, every kind its merged cluster came from,
+  and is listed in the matrix under each of them. Map each check's `criterion`
+  back to the criteria: one that no check covers must say so in the file and be
+  named in your summary, because a criterion nobody checks otherwise vanishes.
 - **`unverified`** — checks no verifier returned a verdict on. They are neither
   confirmed nor refuted: include them, marked as unverified, rather than dropping
   real checks on an outage.
@@ -211,15 +215,17 @@ whole rule:**
 
 | Lens | Outcome |
 | --- | --- |
-| works | <ran, n checks / ran, nothing proposed / left out by you / failed> |
+| works | <ran, n proposed, k kept / ran, nothing proposed / left out by you / failed> |
 
-_(One row per lens, all five, whether or not it ran.)_
+_(One row per lens, all five, whether or not it ran. "Kept" counts the checks that
+carry that kind after the merge.)_
 
 ## Acceptance Criteria
-- **AC-1** <the criterion> — stated, <its source: plan SC-n, or the user>
-- **AC-2** <the criterion> — derived from <the diff / the CHANGELOG entry>
+- **AC-1** <the criterion> — stated, <its source: plan SC-n, or the user> · <checked by QA-n, … / no check covers it>
+- **AC-2** <the criterion> — derived from <the diff / the CHANGELOG entry> · <checked by QA-n, … / no check covers it>
 
-_(Mark every criterion stated or derived. A derived one never reads as stated.)_
+_(Mark every criterion stated or derived, and say which checks cover it. A derived
+one never reads as stated, and one no check covers says so.)_
 
 ## Preconditions
 - **Environments:** <each environment, with where the repo states it>
@@ -230,9 +236,10 @@ _(Mark every criterion stated or derived. A derived one never reads as stated.)_
 ## Checks
 
 ### QA-1 — <what to check, in a phrase>
-- **Kind / surface / environment:** <kind> / <surface> / <environment>
+- **Kinds / surface / environment:** <every kind it carries> / <surface> / <environment>
 - **Who:** <agent / human>
 - **Covers:** `<file>:<line>` · <AC-n, or "no criterion">
+- **Risk if skipped:** <what goes wrong after deploying if nobody checks>
 - **Steps:** <concrete steps for someone who did not build it>
 - **Evidence it passed:** <the observable result>
 - **Already proven by:** <`path/to/test`, so run it / "nothing found">
@@ -245,10 +252,12 @@ records what happened: `passed — <evidence>`, `failed — <what happened>`, or
 
 ## Coverage Matrix
 
-_(One table per environment. Rows are the surfaces and columns the kinds of check.
-A cell lists the QA IDs that cover it, `—` when the change does not touch that
-surface, or `not assessed` when that kind's lens was left out or failed. Never
-leave a cell blank: blank reads as checked and empty.)_
+_(One table per environment. Rows are the surfaces and columns the kinds of check,
+and a check appears under every kind it carries. A cell lists the QA IDs that
+cover it; `none proposed` when that kind's lens ran and proposed nothing for that
+surface; `—` when the change does not touch that surface; or `not assessed` when
+that kind's lens was left out or failed. Never leave a cell blank: blank reads as
+checked and empty.)_
 
 **<environment>**
 
