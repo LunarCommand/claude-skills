@@ -107,11 +107,15 @@ writes a new file beside it, never over it.
 ### Step 1 — Resolve the target and read the context
 
 1. **Pin the refs.** Resolve the target to a base and a head commit. For a PR,
-   `gh pr view <n> --json baseRefName,headRefName,headRefOid` and the merge base of
-   the two; for a release, the two tags; for "since the last tag", the highest
-   `v<number>` tag and `HEAD`. Record both shas. From here on, read every file at
-   the head with `git show <head>:<path>`: the working tree may be on another
-   branch, and a file read from it describes different code.
+   `gh pr view <n> --json baseRefName,headRefOid`. The head is `headRefOid`, never
+   the branch name, which may belong to a fork or match a different local branch.
+   Check it is here with `git cat-file -e <headRefOid>`; if it is not, ask the user
+   before fetching it with `git fetch origin pull/<n>/head`. The base is the merge
+   base of `origin/<baseRefName>` and the head. For a release, the two tags; for
+   "since the last tag", the highest `v<number>` tag and `HEAD`. Record both shas.
+   From here on, read every file at the head with `git show <head>:<path>`: the
+   working tree may be on another branch, and a file read from it describes
+   different code.
 2. **Measure the change.** `git diff --stat <base> <head>` and the changed paths.
    Read the full diff when it is small enough to hold in one sitting. For a large
    one, keep the stat and the paths, and open files at the head as each lens needs
@@ -380,12 +384,15 @@ Read before proposing anything. Everything in this step only reads.
    do, this is a resumed run: say how many have results, and work only on the
    checks still `not run`.
 3. **Read the change at the plan's commits.** Confirm both shas in Target exist
-   here with `git cat-file -e <sha>`, then read `git diff --stat <base> <head>` and
-   the files the checks cite, at the head. Compare the head with what is checked
-   out: a check that runs this repository's code is evidence only about the commit
-   it ran on. If they differ, say so, and plan to run the agent's checks in a
-   throwaway checkout at the head. If the branch has moved past the head, say that
-   its newer commits are not covered by the plan.
+   here with `git cat-file -e <sha>`. If one is missing, ask before fetching it: a
+   plan whose commits cannot be read here cannot be run against them. Then read
+   `git diff --stat <base> <head>` and the files the checks cite, at the head.
+   Compare the head with what is checked out, counting uncommitted changes to
+   tracked files (`git status --porcelain`) as a difference: a check that runs this
+   repository's code is evidence only about the code it ran. If they differ, say
+   so, and plan to run the agent's checks in a throwaway checkout at the head. If
+   the branch has moved past the head, say that its newer commits are not covered
+   by the plan.
 4. **Read Preconditions**, and note each `Unknown` and the checks it holds up.
 5. **Find out what this session can reach**, with commands that only read:
    `command -v` for the tools the checks use, `gh auth status`, which keys
@@ -419,11 +426,21 @@ conversation, not in the file, so a resumed run agrees it again for what is left
 
 ### Step 3 — Run the agent's checks
 
-In plan order, run each of the agent's checks as its steps say, and only those.
-Every command runs in this session, so the user's permission rules see each one.
+Run the agent's checks in the order agreed at Step 2, which is plan order unless
+a check waits on one of the user's. Run each as its steps say, and only those.
+When the next one waits on a user check, walk the user through that check first,
+as Step 4 says, and come back once its result is recorded. Every command runs in
+this session, so the user's permission rules see each one.
 
 - **Keep it disposable.** Anything a check needs to create, such as a fixture, a
   scratch file or a throwaway checkout at the head, goes in a temporary directory.
+- **Run the head's code, not the original tree's.** A throwaway checkout is not
+  enough when the project loads its code from a fixed place: an editable install,
+  a configured source root, or a prebuilt or installed package keeps loading the
+  original tree. A check that runs this repository's code uses an environment
+  built from the checkout, such as a fresh virtualenv with the checkout installed.
+  If that cannot be done, the check is `blocked`, with the reason: a pass from the
+  wrong tree is evidence about different code.
 - **Record each result as soon as the check is done**, before starting the next.
   The file is the record, so a session that stops part way loses nothing written.
 - **`passed`** only when what came back is what *Evidence it passed* names. The
@@ -434,6 +451,11 @@ Every command runs in this session, so the user's permission rules see each one.
   and the output that shows what happened.
 - **`blocked`** when the check could not run, such as a missing tool or refused
   access, with the reason.
+- **Leave secrets out of the evidence.** Before a command or its output goes into
+  the file, or in front of the user, replace any credential, token, password, key
+  or personal data in it with `<redacted: what it was>`. Write a command with the
+  variable a secret comes from, such as `$API_TOKEN`, never its value. The plan is
+  a file people read, and may commit.
 - **Never change a check's steps to make it pass.** A check whose steps turn out
   to be wrong is reported as in Step 2, and rewritten only if the user says so.
 - **If a failure leaves a later check meaningless**, say so and ask before going
@@ -455,11 +477,12 @@ opening the plan:
   changes before the user runs it.
 - **What they should see** — the expected outcome, and what a failure looks like.
 
-Then wait for their report, and record it on the Result line in their words: what
-they saw, beside `passed` or `failed`. A report that does not say what they saw,
-such as "it worked", gets one question asking for it — the output, the screen,
-the row — because a `passed` with nothing beside it is not a result. A check they
-cannot do is `blocked`, with their reason. One they skip stays `not run`.
+Then wait for their report, and record it on the Result line in their words,
+redacted as Step 3 says: what they saw, beside `passed` or `failed`. A report that
+does not say what they saw, such as "it worked", gets one question asking for it —
+the output, the screen, the row — because a `passed` with nothing beside it is not
+a result. A check they cannot do is `blocked`, with their reason. One they skip
+stays `not run`.
 
 Update Status after each result, then move to the next check.
 
@@ -504,5 +527,6 @@ Running a plan:
 - **Change nothing in the plan but Result lines and Status.** A wrong check is
   reported, and rewritten only with the user's say-so.
 - **Record each result before starting the next check**, with its evidence.
+- **Never write a secret into the plan**: redact it, and say what it was.
 - **Never rerun a check that has a result** unless the user asks.
 - **Write scripts for the user only under `/_qa/<slug>/`.**
