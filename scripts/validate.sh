@@ -321,8 +321,8 @@ rm -rf "$res_tmp"
 
 # Every engine duplicates the shared refutation mandates, because the Workflow
 # runtime has no import mechanism — a script is one file with no filesystem
-# access. Duplication drifts: the first two engines already shipped with docs
-# apologising for a rule one had and the other did not. So assert the shared
+# access. Duplication drifts: the engines have already shipped with docs
+# apologising for a rule one had and another did not. So assert the shared
 # constants are byte-identical across all of them, and make the next drift a
 # failing build instead of a paragraph explaining itself.
 # Named rather than globbed: the check has to notice an engine disappearing, and
@@ -330,7 +330,6 @@ rm -rf "$res_tmp"
 PARITY_ENGINES=(
   plugin/skills/adversarial-review/adversarial-review.workflow.js
   plugin/skills/adversarial-review/spec-accept-review.workflow.js
-  plugin/skills/qa-plan/qa-plan.workflow.js
 )
 parity_missing=0
 for e in "${PARITY_ENGINES[@]}"; do [[ -f "$e" ]] || parity_missing=1; done
@@ -369,7 +368,7 @@ if bad:
     sys.exit(1)
 PARITY
   ); then
-    pass "engine parity shared refutation mandates identical in all three engines"
+    pass "engine parity shared refutation mandates identical in every engine"
   else
     fail "engine parity the engines have drifted:"; printf '%s\n' "$out" | sed 's/^/        /'
   fi

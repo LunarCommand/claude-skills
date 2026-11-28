@@ -76,9 +76,9 @@ Each top-level directory has one role:
   - `skills/` — one directory per skill (`adversarial-review/`,
     `feature-planning/`, `gh-tasks/`, `hyperdx/`, `langfuse/`,
     `mutation-test/`, `pr-review/`, `qa-plan/`, `setup/`). Each is a `SKILL.md`
-    plus, for `adversarial-review` and `qa-plan`, its `*.workflow.js` engines. Skills carry no manifest
-    and no `bin/` of their own — both live at the plugin root. `validate.sh`
-    rejects either reappearing.
+    plus, for `adversarial-review`, its `*.workflow.js` engines. Skills carry no
+    manifest and no `bin/` of their own — both live at the plugin root.
+    `validate.sh` rejects either reappearing.
   - `bin/` — every bundled script, for all skills together. Claude Code adds this
     one directory to the Bash tool's `PATH`. Basenames must therefore be unique
     across the whole toolkit, which the `pr_review_` and `mutation_test_`
@@ -332,36 +332,30 @@ observations and reads need explicit `fields` groups). Read the script header an
 
 ## Workflow JS files (`*.workflow.js`)
 
-Three ship, all run by the **Workflow tool** (not node): two in
-`plugin/skills/adversarial-review/` and one in `plugin/skills/qa-plan/`. Hard
-constraints, stated in their headers and enforced by the runtime:
+`plugin/skills/adversarial-review/` contains two, run by the **Workflow tool** (not
+node). Hard constraints, stated in their headers and enforced by the runtime:
 
 - Plain JS only — **no TypeScript, no filesystem, no `Date.now()` /
   `Math.random()` / `new Date()`** (they break resume).
 - Must open with a pure-literal `export const meta = {...}` block whose `phases`
   match the `phase()` calls in the body.
-- They orchestrate many parallel subagents (lenses → merge → refute-verify →
-  rank). `args` carries `scope`/`context` and what each engine's lenses need;
-  several fields (`isolate`, `reviewRef`) exist to handle git-worktree isolation
-  safely.
-- All three take `isolate`/`reviewRef`/`baseRef`. The qa-plan skill always sets
-  `isolate`, since it only accepts a committed target. Without `isolate`,
+- They orchestrate many parallel subagents (review lenses → merge → refute-verify
+  → severity-rank). `args` carries `scope`/`context`/`invariants`; several fields
+  (`isolate`, `reviewRef`) exist to handle git-worktree isolation safely.
+- Both engines take `isolate`/`reviewRef`/`baseRef`. Without `isolate`,
   `spec-accept-review.workflow.js` reviews **uncommitted** work in the real tree —
   the highest-risk configuration, since a worktree can only hold committed work —
   and its read-only mandate is then the only guard. Its risk framing is
   conditional on `ISOLATE`; keep it that way when editing, and never let the
   isolated branch claim protections a submodule working tree does not have.
-- The engines duplicate four refutation mandates verbatim, because the Workflow
-  runtime gives a script no imports and no filesystem. `scripts/validate.sh`
-  asserts they stay byte-identical across all three: the first pair drifted twice
-  before the check existed, each time shipping docs that apologised for the
-  difference. Change a mandate in one engine and you must change it in every
-  engine. The angles' wording and the read-only mandate are not shared — each
-  engine words them for what it judges.
-- Each engine is reachable from its own skill's `SKILL.md`: `adversarial-review`'s
-  Step 3b picks between its two by target (code vs spec/RFC), and `qa-plan`'s
-  Step 4 runs its one. A new engine needs a step that routes to it. An engine no
-  step routes to still runs when a user names it directly — which is how
+- The two engines duplicate four refutation mandates verbatim, because the
+  Workflow runtime gives a script no imports and no filesystem. `scripts/validate.sh`
+  asserts they stay byte-identical: the pair drifted twice before the check
+  existed, each time shipping docs that apologised for the difference. Change a
+  mandate in one engine and you must change it in the other.
+- Both are reachable from `SKILL.md` Step 3b, which picks between them by target
+  (code vs spec/RFC). Adding a third engine means adding it there too. An engine
+  no step routes to still runs when a user names it directly — which is how
   `spec-accept-review.workflow.js` was used for a long time — but it is invisible
   to anyone who installs the skill fresh and only reads `SKILL.md`.
 
