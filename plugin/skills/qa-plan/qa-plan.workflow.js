@@ -223,6 +223,9 @@ const LENSES = [
       'check those claims, leaving criterion empty. A criterion you cannot turn ' +
       'into a check is itself worth reporting: propose a check whose summary says ' +
       'what is missing for it to be verifiable.',
+    cap:
+      'Every acceptance criterion needs at least one check, so return one for each ' +
+      'criterion, plus at most 6 more of your most important checks.',
   },
   {
     key: 'edges',
@@ -297,16 +300,32 @@ const CHECK_REQUIRED = [
   'summary', 'kind', 'surface', 'environment', 'runner', 'steps', 'evidence',
   'file', 'line', 'risk', 'tier', 'criterion', 'existing_coverage',
 ]
-const CHECKS_SCHEMA = {
+const checksSchema = (required, properties) => ({
   type: 'object',
   additionalProperties: false,
   required: ['checks'],
   properties: {
-    checks: {
-      type: 'array',
-      items: { type: 'object', additionalProperties: false, required: CHECK_REQUIRED, properties: CHECK_PROPERTIES },
-    },
+    checks: { type: 'array', items: { type: 'object', additionalProperties: false, required, properties } },
   },
+})
+const CHECKS_SCHEMA = checksSchema(CHECK_REQUIRED, CHECK_PROPERTIES)
+// After the merge a check carries every kind its cluster came from, in place of one.
+const MERGED_PROPERTIES = { ...CHECK_PROPERTIES }
+delete MERGED_PROPERTIES.kind
+MERGED_PROPERTIES.kinds = {
+  type: 'array',
+  minItems: 1,
+  items: { type: 'string', enum: KNOWN },
+  description: 'Every kind found among the checks merged into this one',
+}
+const MERGED_SCHEMA = checksSchema(
+  CHECK_REQUIRED.map((f) => (f === 'kind' ? 'kinds' : f)),
+  MERGED_PROPERTIES
+)
+const withKinds = (c) => {
+  const out = { ...c, kinds: [c.kind] }
+  delete out.kind
+  return out
 }
 
 const VERDICT_SCHEMA = {
@@ -366,8 +385,8 @@ const checkPrompt = (lens) =>
   'wrong after deploying if nobody checks; a proposed tier, high meaning it must ' +
   'pass before deploying; criterion, the ID it serves or empty; and ' +
   'existing_coverage, the path of an automated test you FOUND at the reviewed ref ' +
-  'that already proves it, or empty. Never name a test you did not find. Return ' +
-  'at most your 6 most important checks; an empty list is an honest answer.' +
+  'that already proves it, or empty. Never name a test you did not find. ' +
+  (lens.cap || 'Return at most your 6 most important checks; an empty list is an honest answer.') +
   READ_ONLY_MANDATE
 
 // --- Generate ---
@@ -447,23 +466,26 @@ if (!rawChecks.length) {
 // Independent lenses propose the same check in different words. Merging first
 // means each distinct check is verified once, not once per duplicate.
 phase('Merge')
-let distinct = rawChecks
+let distinct = rawChecks.map(withKinds)
 if (rawChecks.length > 1) {
   const merged = await agent(
     'You are the merge stage of a pre-deploy QA plan. Independent lenses proposed ' +
       'the checks below, and several likely verify the SAME thing in different ' +
       'words. Cluster those and emit exactly ONE check per distinct thing to ' +
-      'verify: keep the most concrete steps, the most observable evidence, the ' +
-      'HIGHEST tier in the cluster, and the kind whose framing fits best. Keep an ' +
-      'existing_coverage only if a check in the cluster named it. Do not drop any ' +
-      'distinct check, and do not merge checks that verify different things. ' +
+      'verify: keep the most concrete steps, the most observable evidence and the ' +
+      'HIGHEST tier in the cluster, and list in kinds EVERY kind found in the ' +
+      'cluster, since each kind is a column of the coverage matrix and a kind ' +
+      'dropped here reads as a lens that found nothing. Keep an existing_coverage ' +
+      'only if a check in the cluster named it. Do not drop any distinct check, do ' +
+      'not merge checks that verify different things, and do not merge checks that ' +
+      'serve different acceptance criteria. ' +
       'Checks:\n\n' +
       JSON.stringify(rawChecks, null, 2) +
       READ_ONLY_MANDATE,
     {
       label: 'merge',
       phase: 'Merge',
-      schema: CHECKS_SCHEMA,
+      schema: MERGED_SCHEMA,
       effort: 'low',
       isolation: ISOLATE ? 'worktree' : undefined,
     }
@@ -488,7 +510,7 @@ const verified = await parallel(
             ang.key +
             '" angle.\n\nCheck: ' +
             c.summary +
-            '\nKind: ' + c.kind + '; surface: ' + c.surface + '; environment: ' + c.environment +
+            '\nKinds: ' + c.kinds.join(', ') + '; surface: ' + c.surface + '; environment: ' + c.environment +
             '; runner: ' + c.runner +
             '\nCovers: ' + c.file + ':' + c.line +
             '\nSteps: ' + c.steps +
@@ -502,7 +524,7 @@ const verified = await parallel(
             TIP_RECHECK_MANDATE +
             READ_ONLY_MANDATE,
           {
-            label: 'verify:' + ang.key + ':' + c.kind,
+            label: 'verify:' + ang.key + ':' + c.kinds[0],
             phase: 'Verify',
             schema: VERDICT_SCHEMA,
             effort: 'low',
@@ -548,7 +570,7 @@ const refuted = settled
   .filter((x) => !x.survives && !x.unverified)
   .map((x) => ({
     summary: x.check.summary,
-    kind: x.check.kind,
+    kinds: x.check.kinds,
     tier: x.check.tier,
     refutations: x.votes.filter((v) => !v.real).map((v) => v.reason),
   }))
