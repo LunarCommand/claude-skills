@@ -18,13 +18,13 @@ This project follows [Keep a Changelog](https://keepachangelog.com/) loosely and
 
 ### qa-plan
 
-- **New skill: a QA plan to work through before deploying.** `/lunar:qa-plan`
-  takes a built change — a PR, a branch or a release range — and writes
-  `_qa/<slug>-qa.md`: the checks someone runs before deploying it, manual ones
-  included. Each says what to do, whether an agent or a human can run it, what
-  counts as evidence that it passed, and the risk if nobody checks it, and
-  carries a result line that starts as `not run`. It never runs a check and
-  never marks one passed.
+- **New skill: a QA plan to build, then work through, before deploying.**
+  `/lunar:qa-plan` takes a built change — a PR, a branch or a release range —
+  and writes `_qa/<slug>-qa.md`: the checks someone runs before deploying it,
+  manual ones included. Each says what to do, whether an agent or a human can
+  run it, what counts as evidence that it passed, and the risk if nobody checks
+  it, and carries a result line that starts as `not run`. Building the plan
+  runs nothing.
 
   Before going further it confirms scope in at most four questions: the target,
   which kinds of check to look for, the acceptance criteria when no feature plan
@@ -35,7 +35,17 @@ This project follows [Keep a Changelog](https://keepachangelog.com/) loosely and
   file. Every acceptance criterion gets at least one check, and one that none
   covers says so. A lens that was left out shows as `not assessed` in the
   coverage matrix, and one that looked and found nothing as `none proposed`,
-  never as an empty cell. It all happens in your session, with no subagents.
+  never as an empty cell.
+
+  Running the plan, in the same session or a later one, reads it and the change,
+  says which checks the agent can do and which need you, and waits for you to
+  agree. The agent then does its share and records each command and its output
+  on the check's result line, and walks you through yours one at a time, with
+  the commands or a script under `_qa/<slug>/` and what you should see. It never
+  deploys, publishes or touches shared data unless you hand it that check by
+  name, and changes nothing in the plan but the results and the status line, so
+  a stopped run picks up at the first check still `not run`. Both modes run in
+  your session, with no subagents.
 
   `feature-planning`, `adversarial-review` and `mutation-test` each gain one line
   saying when to reach for it instead.

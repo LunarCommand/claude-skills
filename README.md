@@ -48,7 +48,7 @@ flowchart TD
     pr(["open the PR"])
     prr["<b>/lunar:pr-review</b><br/><i>triage review comments one at a time</i>"]
     g3{{"GATE 3 &nbsp; approve each reply before it posts"}}
-    qa["<b>/lunar:qa-plan</b><br/>writes _qa/&lt;slug&gt;-qa.md<br/><i>the checks to work through before it ships,<br/>each with the evidence it needs</i>"]
+    qa["<b>/lunar:qa-plan</b><br/>writes _qa/&lt;slug&gt;-qa.md, then runs it with you<br/><i>the checks to work through before it ships,<br/>each with the evidence it needs</i>"]
     merge(["merge"])
     tasks["<b>/lunar:gh-tasks</b><br/><i>what's next, and what got deferred<br/>on a board that outlives the machine</i>"]
 
@@ -209,6 +209,7 @@ not only a green CI run.
 /lunar:qa-plan PR #123
 /lunar:qa-plan what should I test before releasing v1.5.0
 /lunar:qa-plan this branch, with _plans/csv-export-plan.md as context
+/lunar:qa-plan run _qa/release-v1-5-0-qa.md
 ```
 
 It reads the change, and the feature plan if there is one, then asks up to four
@@ -225,9 +226,18 @@ or a human can run it, and what counts as evidence that it passed, and its resul
 line starts as `not run`. A matrix shows which surface and kind of check each one
 covers, and says `not assessed` wherever nobody looked.
 
-It never runs a check and never marks one passed: you, or an agent you point at a
-check, record the result with its evidence. It works in your session, with no
-subagents.
+Building the plan runs nothing. Running it, in the same session or a later one,
+is a second step: it reads the plan and the change, tells you which checks it can
+do itself and which need you, and waits for you to agree. It then does its share
+and shows you the evidence, and walks you through yours one at a time, with the
+commands to run, or a script it writes under `_qa/<slug>/`, and what you should
+see. Each result goes on the check's result line as it happens, with its
+evidence: the command and its output, or what you saw. A run never deploys,
+publishes or touches shared data unless you hand it that check by name, and it
+changes nothing in the plan but the results and the status line, so a stopped
+run picks up at the first check still `not run`.
+
+Both steps work in your session, with no subagents.
 
 #### `/lunar:pr-review` — work through review comments
 

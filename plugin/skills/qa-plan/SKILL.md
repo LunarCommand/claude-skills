@@ -2,27 +2,28 @@
 name: qa-plan
 description: >-
   Always use this skill when the user wants to know what to test, check or
-  verify before deploying, releasing or merging a change that is already built.
-  Triggers include "what should I test before I ship this", "QA plan for PR
-  123", "make a test plan for this release", "pre-deploy checklist", "release
-  checklist for v1.4.0", "what do I need to check before deploying", "how do I
-  verify this works", "QA this branch", "what could this change break", and
-  "give me a checklist to sign off on". It reads a diff, a PR or a release
-  range, with any feature plan as context, confirms scope in a few questions,
-  looks at the change once for each kind of check, asks about anything it
-  cannot work out, and writes a QA plan to /_qa/ in which each check says what
-  to do, whether an agent or a human can run it, and what counts as evidence
-  that it passed. Not for finding defects in code (adversarial-review),
-  planning a feature before it exists (feature-planning), or proving a test
-  fails when broken (mutation-test).
+  verify before deploying, releasing or merging a change that is already built,
+  or wants to work through a QA plan. Triggers include "what should I test
+  before I ship this", "QA or test plan for PR 123", "pre-deploy checklist",
+  "release checklist for v1.4.0", "how do I verify this works", "QA this
+  branch", "what could this change break", "give me a checklist to sign off on",
+  "run the QA plan", and "carry on with the QA plan". Building a plan reads a
+  diff, a PR or a release range and writes a plan to /_qa/ in which each check
+  says what to do, who can do it, and what evidence shows it passed. Running one
+  agrees with the user who does which check, runs the agent's share and records
+  the evidence, then walks the user through the rest one at a time. Not for
+  finding defects in code (adversarial-review), planning a feature before it
+  exists (feature-planning), or proving a test fails when broken
+  (mutation-test).
 ---
 
 # QA plan skill
 
-Writes the checklist someone works through before deploying a change, so the
-deployment rests on evidence that it works rather than on confidence. It covers
-the whole verification surface — running a script, calling an API, querying the
-database, clicking through a flow, reading a log — not only automated tests.
+Writes the checklist someone works through before deploying a change, then works
+through it with them, so the deployment rests on evidence that it works rather
+than on confidence. It covers the whole verification surface — running a script,
+calling an API, querying the database, clicking through a flow, reading a log —
+not only automated tests.
 
 Every check says what to do, who can do it, and what counts as evidence that it
 passed, and carries a result line that starts as `not run`. A plan with only the
@@ -33,8 +34,15 @@ The reader may be a second person verifying the work or the author checking thei
 own. Nothing can enforce the separation, so write every check for someone who did
 not build the change, and never assume a second person exists.
 
-It runs in the current session, with no subagents, because it has to stop and ask
-the user things as it goes, and a subagent cannot.
+It has two modes. Both run in the current session, with no subagents, because
+both stop and ask the user things as they go, and a subagent cannot.
+
+- **Building a plan** reads a change and writes the plan to `/_qa/`. That is all
+  it does: it runs no check.
+- **Running a plan**, in this session or any later one, reads the plan back,
+  agrees with the user which checks the agent does and which the user does, runs
+  the agent's share and records the evidence, then walks the user through theirs
+  one at a time.
 
 ## Where this sits
 
@@ -46,22 +54,42 @@ moment:
 | `feature-planning` | before the code exists | the automated tests a feature should have, predicted from its requirements |
 | `adversarial-review` | before merging | defects in the code, found by trying to break it |
 | `mutation-test` | once a test exists | proof that the test fails when what it covers breaks |
-| `qa-plan` | before deploying | the checks, manual ones included, that give evidence the built change works |
+| `qa-plan` | before deploying | the checks, manual ones included, that give evidence the built change works, and that evidence once they are run |
+
+## Which mode
+
+- **Build** when the user names a change — a PR, a branch, a range, a release —
+  or asks what to test.
+- **Run** when the user names a QA plan, or asks to run, work through or carry on
+  with one.
+
+When the change the user names already has a plan in `/_qa/`, ask which they mean
+before doing anything else. Running it keeps its recorded results. Building again
+writes a new file beside it, never over it.
 
 ## What it never does
 
-- **It never runs a check, a test, or any command that changes state.** It reads
-  the change and plans. The person working through the plan, or an agent working
-  for them, runs the checks.
-- **It never marks a check passed.** A result is written only by whoever ran the
-  check, and only with its evidence beside it.
-- **It never edits a feature plan.** It reads `/_plans/` and writes nothing but
-  its own file. A gap it finds against a feature plan is recorded in the QA plan
-  with the section it belongs to; amending the plan stays the user's decision.
+- **Building a plan runs nothing that changes state.** It reads the change and
+  plans. It runs no check and no test.
+- **Running a plan never deploys, publishes, or changes a shared environment or
+  real data on its own.** A check that does stays with the user unless they hand
+  it to the agent by name. Everything else a run does can be undone by deleting a
+  temporary copy.
+- **It never records a result without evidence beside it:** the command and its
+  output for a check the agent ran, and what the user saw for one they ran.
+- **Running a plan changes nothing in it but Result lines and Status.** A check
+  that turns out to be wrong is reported, and rewritten only when the user says
+  so. A run that edits its checks to fit what happened turns the plan from a
+  prediction into a record of whatever passed.
+- **It never edits a feature plan.** It reads `/_plans/` and writes nothing there.
+  A gap it finds against a feature plan is recorded in the QA plan with the section
+  it belongs to; amending the plan stays the user's decision.
 - **It never replaces `mutation-test`.** It can say a check rests on a test nobody
   has proven; proving that test bites is the other skill's job.
 
-## Input
+## Building a plan
+
+### Input
 
 - **The target** — a PR number, a branch, a range (`A..B`), or a release
   (`v1.3.1..v1.4.0`, or "everything since the last tag"). **It must be
@@ -76,7 +104,7 @@ moment:
 - **Axis overrides**, optional. The matrix's axes are fixed by default so that two
   QA plans can be compared; the user can name different surfaces or environments.
 
-## Step 1 — Resolve the target and read the context
+### Step 1 — Resolve the target and read the context
 
 1. **Pin the refs.** Resolve the target to a base and a head commit. For a PR,
    `gh pr view <n> --json baseRefName,headRefName,headRefOid` and the merge base of
@@ -103,7 +131,7 @@ moment:
    `scripts` and `docs`. Note which ones the change touches; the others stay in the
    matrix, marked as untouched.
 
-## Step 2 — Propose the lenses
+### Step 2 — Propose the lenses
 
 Each lens is one kind of check, and the kinds are the matrix's columns:
 
@@ -118,7 +146,7 @@ Each lens is one kind of check, and the kinds are the matrix's columns:
 Give each proposed lens a one-line reason drawn from this diff, and give `deploy` a
 reason either way: the line that triggers it, or why nothing does.
 
-## Step 3 — Confirm scope before any lens
+### Step 3 — Confirm scope before any lens
 
 **No lens pass starts until the user has confirmed the scope.** Once the passes
 start, a wrong target or a wrong lens wastes all of them; here it costs one
@@ -142,14 +170,14 @@ The schema allows two to four options per question. Put the recommendation first
 labelled `(Recommended)`, and make each description say what that answer does to
 the plan. Where no recommendation is honest, as question 4 often is because only
 the user knows what they can reach, put first the option that needs their
-knowledge and mark nothing. Do not add an "Other" or "Skip" option: the harness adds a free-text
-choice of its own. If `AskUserQuestion` is unavailable, ask the same questions in
-one message and wait.
+knowledge and mark nothing. Do not add an "Other" or "Skip" option: the harness
+adds a free-text choice of its own. If `AskUserQuestion` is unavailable, ask the
+same questions in one message and wait.
 
 This is not a second Gate 1. There is no file of questions and no "answered": the
 user confirms, and the lens passes start.
 
-## Step 4 — Look at the change through each lens
+### Step 4 — Look at the change through each lens
 
 Take the confirmed lenses one at a time, each as its own pass. A pass asks only its
 own question and starts again from the change, not from what the last pass found.
@@ -210,7 +238,7 @@ things or serve different criteria.
 **Then check the criteria.** Every criterion should now have at least one check. One
 that has none is written into the file as uncovered and named in your summary.
 
-## Step 5 — Ask about what you could not work out
+### Step 5 — Ask about what you could not work out
 
 The passes turn up things the repository does not say: how to reach an
 environment, which credentials or test accounts exist, what seed data looks like,
@@ -227,11 +255,13 @@ Preconditions as `Unknown`, naming the checks it holds up.
 
 When there is nothing to ask, say so and go straight to writing.
 
-## Step 6 — Write the QA plan
+### Step 6 — Write the QA plan
 
 Write to **`/_qa/<slug>-qa.md`**, creating `/_qa/` if it does not exist. The slug
 comes from the branch, the PR or the release: `fix-login-timeout`,
-`release-v1-4-0`.
+`release-v1-4-0`. Never write over an existing file, because it may hold recorded
+results: if the name is taken, use `<slug>-qa-2.md`, or the next free number, and
+say so.
 
 **Every template here marks who each line is for, and the three markers are the
 whole rule:**
@@ -323,26 +353,154 @@ failed, <b> blocked` when nothing is left to run.)_
 
 Then tell the user where the file is, how many checks it holds and how many of
 those an agent could run, any criterion no check covers, and anything left
-`Unknown`. The plan is ready to work through.
+`Unknown`. To work through it, they ask for the plan to be run, in this session or
+a later one.
 
-## Recording results
+## Running a plan
 
-Whoever works through the plan records each result on its `**Result:**` line,
-editing the file or telling an agent to. An agent asked to run a check runs only
-that check and writes what it saw: for a command, the command and its output. A
-`passed` with no evidence beside it is not a result.
+### Input
+
+**A QA plan.** Use the one the user names. Otherwise look in `/_qa/` for a plan
+whose name matches the current branch, or the PR or release the user mentions; use
+it only if exactly one does, and say which. With none or several, list what is in
+`/_qa/` and ask.
+
+### Step 1 — Build the context
+
+Read before proposing anything. Everything in this step only reads.
+
+1. **Read the whole plan:** its Target, Acceptance Criteria, Preconditions, every
+   check, and Status. A file without the template's sections, or with checks that
+   have no Result line, is not a plan this skill wrote. Say what is missing and
+   stop.
+2. **Find where it got to.** A check whose Result line reads anything but `not run`
+   already has a result, and a run never repeats it unless the user asks. If any
+   do, this is a resumed run: say how many have results, and work only on the
+   checks still `not run`.
+3. **Read the change at the plan's commits.** Confirm both shas in Target exist
+   here with `git cat-file -e <sha>`, then read `git diff --stat <base> <head>` and
+   the files the checks cite, at the head. Compare the head with what is checked
+   out: a check that runs this repository's code is evidence only about the commit
+   it ran on. If they differ, say so, and plan to run the agent's checks in a
+   throwaway checkout at the head. If the branch has moved past the head, say that
+   its newer commits are not covered by the plan.
+4. **Read Preconditions**, and note each `Unknown` and the checks it holds up.
+5. **Find out what this session can reach**, with commands that only read:
+   `command -v` for the tools the checks use, `gh auth status`, which keys
+   `.agent.env` sets (never their values), and whether the environments the plan
+   names are reachable from here. Never run a check to find out whether it can be
+   run.
+
+### Step 2 — Agree who does what
+
+Each check's `Who` is the build's first guess. Settle every check still `not run`
+against what Step 1 found:
+
+- **The agent's** — this session can do it end to end and read the result itself.
+- **The user's** — it needs a screen, a device, an account, a machine or an
+  environment this session cannot reach, or a judgment only a person can make.
+- **The user's, whatever the plan says** — any check whose steps deploy, publish,
+  send something to people, or write to a shared environment or real data. It
+  moves to the agent only if the user hands over that check by name.
+- **Not doable as written** — its steps do not match the code at the head, or its
+  evidence cannot be observed. Say what is wrong with it.
+
+Present the split in one message: the agent's checks, each with what it will run,
+in a phrase; the user's, each with why it is theirs; any check whose side differs
+from the plan's `Who`; any check not doable as written; and any `Unknown` still
+holding a check up. Where a check on one side needs one on the other done first,
+say so and propose the order.
+
+Then wait. **Run nothing until the user agrees the split or changes it.** A check
+the user takes onto their side is not run by the agent. The split lives in the
+conversation, not in the file, so a resumed run agrees it again for what is left.
+
+### Step 3 — Run the agent's checks
+
+In plan order, run each of the agent's checks as its steps say, and only those.
+Every command runs in this session, so the user's permission rules see each one.
+
+- **Keep it disposable.** Anything a check needs to create, such as a fixture, a
+  scratch file or a throwaway checkout at the head, goes in a temporary directory.
+- **Record each result as soon as the check is done**, before starting the next.
+  The file is the record, so a session that stops part way loses nothing written.
+- **`passed`** only when what came back is what *Evidence it passed* names. The
+  evidence is the command, in backticks, and the lines of its output that show
+  the result, quoted exactly, with the exit status. Output longer than a line or
+  two goes in a fenced block indented under the Result line.
+- **`failed`** when what came back differs, with the same evidence: the command
+  and the output that shows what happened.
+- **`blocked`** when the check could not run, such as a missing tool or refused
+  access, with the reason.
+- **Never change a check's steps to make it pass.** A check whose steps turn out
+  to be wrong is reported as in Step 2, and rewritten only if the user says so.
+- **If a failure leaves a later check meaningless**, say so and ask before going
+  on.
+
+Update Status after each result. Then present the agent's share: each check with
+its result and the line of evidence that decided it, failures first.
+
+### Step 4 — Walk the user through theirs
+
+One check at a time, in the agreed order. Give everything needed to do it without
+opening the plan:
+
+- **What it checks and why** — its title and its risk, in a sentence.
+- **Where** — which machine, environment or account.
+- **What to do** — the exact commands to paste. When a check needs more than a few
+  commands, write them as a script under `/_qa/<slug>/`, named after the check's
+  ID. The script does that check's steps and nothing more, and you say what it
+  changes before the user runs it.
+- **What they should see** — the expected outcome, and what a failure looks like.
+
+Then wait for their report, and record it on the Result line in their words: what
+they saw, beside `passed` or `failed`. A report that does not say what they saw,
+such as "it worked", gets one question asking for it — the output, the screen,
+the row — because a `passed` with nothing beside it is not a result. A check they
+cannot do is `blocked`, with their reason. One they skip stays `not run`.
+
+Update Status after each result, then move to the next check.
+
+### Step 5 — Close out
+
+When every agreed check is done, or the user stops, make sure Status counts every
+Result line in the file: `In progress — <p> passed, <f> failed, <b> blocked, <r>
+not run`, or `Complete — <p> passed, <f> failed, <b> blocked` when nothing is left
+`not run`.
+
+Then tell the user the counts, each failed or blocked check in a line, each check
+still `not run`, and each check found not doable as written. Whether to deploy is
+the user's call, made from those results. Do not make it for them.
 
 ## Rules
 
-- **Run nothing that changes state.** Reading the change with `git` and `gh` is all
-  this skill runs. It executes no check and no test.
+For both modes:
+
 - **Never claim coverage nobody found.** A check names an existing test only if a
-  search at the head found it, and no check reads as passed without recorded
-  evidence.
+  search at the head found it, and no check reads as passed without its evidence
+  beside it.
+- **Never edit a feature plan.**
+
+Building a plan:
+
+- **Run nothing that changes state.** Reading the change with `git` and `gh` is all
+  a build runs. It executes no check and no test.
 - **A derived acceptance criterion is always marked derived.**
 - **No lens pass before the scope is confirmed** — Step 3, every time.
 - **Ask before writing anything down as unknown** — Step 5.
 - **A lens that did not run is `not assessed`**, never an empty cell.
-- **Write only `/_qa/<slug>-qa.md`.** Never edit a feature plan.
+- **Write only a new `/_qa/<slug>-qa.md`**, never over an existing file.
 - **The target must be committed**, so the plan names the commits its checks
   describe.
+
+Running a plan:
+
+- **Build the context and agree the split before running anything** — Steps 1
+  and 2.
+- **Never deploy, publish, or change a shared environment or real data** unless
+  the user handed that check to the agent by name.
+- **Change nothing in the plan but Result lines and Status.** A wrong check is
+  reported, and rewritten only with the user's say-so.
+- **Record each result before starting the next check**, with its evidence.
+- **Never rerun a check that has a result** unless the user asks.
+- **Write scripts for the user only under `/_qa/<slug>/`.**
