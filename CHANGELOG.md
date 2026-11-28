@@ -14,7 +14,7 @@ update only when `version` changes — see [docs/RELEASING.md](docs/RELEASING.md
 This project follows [Keep a Changelog](https://keepachangelog.com/) loosely and
 [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## v1.6.0 — 2026-11-28
 
 ### qa-plan
 
@@ -23,8 +23,9 @@ This project follows [Keep a Changelog](https://keepachangelog.com/) loosely and
   and writes `_qa/<slug>-qa.md`: the checks someone runs before deploying it,
   manual ones included. Each says what to do, whether an agent or a human can
   run it, what counts as evidence that it passed, and the risk if nobody checks
-  it, and carries a result line that starts as `not run`. Building the plan
-  runs nothing.
+  it, and carries a result line that starts as `not run`. A PR is pinned by its
+  head commit, so one from a fork works too, and a commit your clone lacks is
+  fetched only once you agree. Building the plan runs nothing.
 
   Before going further it confirms scope in at most four questions: the target,
   which kinds of check to look for, the acceptance criteria when no feature plan
@@ -39,13 +40,20 @@ This project follows [Keep a Changelog](https://keepachangelog.com/) loosely and
 
   Running the plan, in the same session or a later one, reads it and the change,
   says which checks the agent can do and which need you, and waits for you to
-  agree. The agent then does its share and records each command and its output
-  on the check's result line, and walks you through yours one at a time, with
-  the commands or a script under `_qa/<slug>/` and what you should see. It never
-  deploys, publishes or touches shared data unless you hand it that check by
-  name, and changes nothing in the plan but the results and the status line, so
-  a stopped run picks up at the first check still `not run`. Both modes run in
-  your session, with no subagents.
+  agree. The agent then does its share, recording each command and its output on
+  the check's result line, and walks you through yours one at a time, with the
+  commands or a script under `_qa/<slug>/` and what you should see. Where one of
+  its checks needs one of yours done first, it walks you through that one first.
+  When your checkout is not at the plan's commit, or has uncommitted edits, checks
+  that run your code use a throwaway checkout with an environment built from it.
+  Any credential, token, key or personal data in the evidence is replaced with a
+  marked redaction before it is written down.
+
+  It never deploys, publishes or touches shared data unless you hand it that check
+  by name, and changes nothing in the plan but the results and the status line.
+  So a stopped run picks up at the first check still `not run`, and "carry on with
+  the QA plan" finds the plan you were part way through. Both modes run in your
+  session, with no subagents.
 
   `feature-planning`, `adversarial-review` and `mutation-test` each gain one line
   saying when to reach for it instead.
@@ -55,6 +63,10 @@ This project follows [Keep a Changelog](https://keepachangelog.com/) loosely and
 - **The refutation-mandate parity check names its engines in one list**, which
   both the missing-file guard and the comparison read, so adding an engine is a
   one-line change.
+- **1.5.0 installed from `main` before it was tagged lacks feature-planning's
+  plan-hash fix (#64).** The fix landed without a version bump, so those installs
+  were never offered it; 1.6.0 reaches them. `lunar_doctor.sh` prints the commit an
+  install came from, and the tagged 1.5.0 is `476760f`.
 
 ## v1.5.0 — 2026-11-27
 
