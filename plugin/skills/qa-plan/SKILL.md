@@ -362,8 +362,10 @@ a later one.
 
 **A QA plan.** Use the one the user names. Otherwise look in `/_qa/` for a plan
 whose name matches the current branch, or the PR or release the user mentions; use
-it only if exactly one does, and say which. With none or several, list what is in
-`/_qa/` and ask.
+it only if exactly one does, and say which. When the user asks to carry on, look
+instead for a plan with some results recorded and some checks still `not run`: that
+is the plan being carried on. Use it only if exactly one plan is like that, and say
+which. With none or several, list what is in `/_qa/` and ask.
 
 ### Step 1 — Build the context
 
