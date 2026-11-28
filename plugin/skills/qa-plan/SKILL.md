@@ -140,7 +140,9 @@ question the repository already answered is dropped:
 
 The schema allows two to four options per question. Put the recommendation first,
 labelled `(Recommended)`, and make each description say what that answer does to
-the plan. Do not add an "Other" or "Skip" option: the harness adds a free-text
+the plan. Where no recommendation is honest, as question 4 often is because only
+the user knows what they can reach, put first the option that needs their
+knowledge and mark nothing. Do not add an "Other" or "Skip" option: the harness adds a free-text
 choice of its own. If `AskUserQuestion` is unavailable, ask the same questions in
 one message and wait.
 
@@ -281,8 +283,8 @@ one never reads as stated, and one no check covers says so.)_
 - **Result:** not run
 
 _(One block per check. Put checks that share setup next to each other, so whoever
-works through the plan does the setup once. The Result line changes only when
-someone records what happened: `passed — <evidence>`, `failed — <what happened>`,
+works through the plan does the setup once, and number them in that order. The
+Result line changes only when someone records what happened: `passed — <evidence>`, `failed — <what happened>`,
 or `blocked — <why>`. Never write `passed` without the evidence beside it.)_
 
 ## Coverage Matrix
