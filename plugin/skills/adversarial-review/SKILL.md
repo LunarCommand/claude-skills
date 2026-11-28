@@ -19,6 +19,10 @@ to exist is to catch the defects a diff-scoped bot structurally can't:
 whole-system, failure-mode, and consistency bugs. The method's power comes from
 **independent lenses** and **adversarial verification** — preserve both.
 
+It finds defects in the code. For the checks someone runs before deploying the
+change, use `qa-plan`; its *Where this sits* table maps all four verification
+skills.
+
 ## Input
 
 `$SCOPE` — free text describing **what to review** and, optionally, **what to focus

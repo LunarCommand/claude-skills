@@ -14,6 +14,48 @@ update only when `version` changes — see [docs/RELEASING.md](docs/RELEASING.md
 This project follows [Keep a Changelog](https://keepachangelog.com/) loosely and
 [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### qa-plan
+
+- **New skill: a QA plan to build, then work through, before deploying.**
+  `/lunar:qa-plan` takes a built change — a PR, a branch or a release range —
+  and writes `_qa/<slug>-qa.md`: the checks someone runs before deploying it,
+  manual ones included. Each says what to do, whether an agent or a human can
+  run it, what counts as evidence that it passed, and the risk if nobody checks
+  it, and carries a result line that starts as `not run`. Building the plan
+  runs nothing.
+
+  Before going further it confirms scope in at most four questions: the target,
+  which kinds of check to look for, the acceptance criteria when no feature plan
+  states them, and where you can actually verify. It then looks at the change
+  once per kind of check — does it work, edge cases, failure modes, regression,
+  and the deploy itself when the change carries config or a migration — and
+  asks you about anything the repository does not say before it writes the
+  file. Every acceptance criterion gets at least one check, and one that none
+  covers says so. A lens that was left out shows as `not assessed` in the
+  coverage matrix, and one that looked and found nothing as `none proposed`,
+  never as an empty cell.
+
+  Running the plan, in the same session or a later one, reads it and the change,
+  says which checks the agent can do and which need you, and waits for you to
+  agree. The agent then does its share and records each command and its output
+  on the check's result line, and walks you through yours one at a time, with
+  the commands or a script under `_qa/<slug>/` and what you should see. It never
+  deploys, publishes or touches shared data unless you hand it that check by
+  name, and changes nothing in the plan but the results and the status line, so
+  a stopped run picks up at the first check still `not run`. Both modes run in
+  your session, with no subagents.
+
+  `feature-planning`, `adversarial-review` and `mutation-test` each gain one line
+  saying when to reach for it instead.
+
+### Repository
+
+- **The refutation-mandate parity check names its engines in one list**, which
+  both the missing-file guard and the comparison read, so adding an engine is a
+  one-line change.
+
 ## v1.5.0 — 2026-11-27
 
 ### adversarial-review

@@ -319,22 +319,30 @@ rm -rf "$res_tmp"
   && pass "resolver      each engine resolves in this copy; path-shaped, unknown, shared and foreign names refused" \
   || { fail "resolver      adversarial_review_path.sh answered wrongly:"; printf '%s' "$res_bad" | sed 's/^/        /'; }
 
-# The two adversarial-review engines duplicate their shared refutation mandates,
-# because the Workflow runtime has no import mechanism — a script is one file with
-# no filesystem access. Duplication drifts: these two have already shipped with
-# docs apologising for a rule one had and the other did not. So assert the shared
-# constants are byte-identical, and make the next drift a failing build instead of
-# a paragraph explaining itself.
-if [[ ! -f plugin/skills/adversarial-review/adversarial-review.workflow.js || ! -f plugin/skills/adversarial-review/spec-accept-review.workflow.js ]]; then
+# Every engine duplicates the shared refutation mandates, because the Workflow
+# runtime has no import mechanism — a script is one file with no filesystem
+# access. Duplication drifts: the engines have already shipped with docs
+# apologising for a rule one had and another did not. So assert the shared
+# constants are byte-identical across all of them, and make the next drift a
+# failing build instead of a paragraph explaining itself.
+# Named rather than globbed: the check has to notice an engine disappearing, and
+# a glob would just compare whatever is left.
+PARITY_ENGINES=(
+  plugin/skills/adversarial-review/adversarial-review.workflow.js
+  plugin/skills/adversarial-review/spec-accept-review.workflow.js
+)
+parity_missing=0
+for e in "${PARITY_ENGINES[@]}"; do [[ -f "$e" ]] || parity_missing=1; done
+if [[ $parity_missing -eq 1 ]]; then
   # Not "nothing to do": the check vanishing silently is how an invariant stops
   # being enforced while the suite stays green. If an engine was renamed, this
   # check needs updating with it.
   fail "engine parity an engine file is missing — the parity check cannot run (renamed?)"
 else
-  if out=$(python3 - <<'PARITY' 2>&1
+  if out=$(python3 - "${PARITY_ENGINES[@]}" <<'PARITY' 2>&1
 import re, sys, pathlib
-CODE = pathlib.Path('plugin/skills/adversarial-review/adversarial-review.workflow.js').read_text()
-SPEC = pathlib.Path('plugin/skills/adversarial-review/spec-accept-review.workflow.js').read_text()
+ENGINES = sys.argv[1:]
+SRC = {e: pathlib.Path(e).read_text() for e in ENGINES}
 SHARED = ['WORKTREE_REF_MANDATE', 'ABSENCE_SEARCH_MANDATE', 'TIP_RECHECK_MANDATE', 'REF_SCOPE_MANDATE']
 
 def body(src, name):
@@ -346,22 +354,23 @@ def body(src, name):
     return m.group(0) if m else None
 
 bad = []
+ref = ENGINES[0]
 for name in SHARED:
-    a, b = body(CODE, name), body(SPEC, name)
-    if a is None:
-        bad.append(name + ': missing from adversarial-review.workflow.js')
-    elif b is None:
-        bad.append(name + ': missing from spec-accept-review.workflow.js')
-    elif a != b:
-        bad.append(name + ': differs between the two engines')
+    bodies = {e: body(SRC[e], name) for e in ENGINES}
+    for e, b in bodies.items():
+        if b is None:
+            bad.append(name + ': missing from ' + e.rsplit('/', 1)[1])
+        elif bodies[ref] is not None and b != bodies[ref]:
+            bad.append(name + ': ' + e.rsplit('/', 1)[1] + ' differs from '
+                       + ref.rsplit('/', 1)[1])
 if bad:
     print('\n'.join(bad))
     sys.exit(1)
 PARITY
   ); then
-    pass "engine parity shared refutation mandates identical in both engines"
+    pass "engine parity shared refutation mandates identical in every engine"
   else
-    fail "engine parity the two engines have drifted:"; printf '%s\n' "$out" | sed 's/^/        /'
+    fail "engine parity the engines have drifted:"; printf '%s\n' "$out" | sed 's/^/        /'
   fi
 fi
 

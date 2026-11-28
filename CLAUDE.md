@@ -75,10 +75,10 @@ Each top-level directory has one role:
     `docs/RELEASING.md`.
   - `skills/` — one directory per skill (`adversarial-review/`,
     `feature-planning/`, `gh-tasks/`, `hyperdx/`, `langfuse/`,
-    `mutation-test/`, `pr-review/`, `setup/`). Each is a `SKILL.md` plus, for
-    `adversarial-review`, its `*.workflow.js` engines. Skills carry no manifest
-    and no `bin/` of their own — both live at the plugin root. `validate.sh`
-    rejects either reappearing.
+    `mutation-test/`, `pr-review/`, `qa-plan/`, `setup/`). Each is a `SKILL.md`
+    plus, for `adversarial-review`, its `*.workflow.js` engines. Skills carry no
+    manifest and no `bin/` of their own — both live at the plugin root.
+    `validate.sh` rejects either reappearing.
   - `bin/` — every bundled script, for all skills together. Claude Code adds this
     one directory to the Bash tool's `PATH`. Basenames must therefore be unique
     across the whole toolkit, which the `pr_review_` and `mutation_test_`

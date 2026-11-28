@@ -33,7 +33,7 @@ that's all you want.
 ## How the skills fit together
 
 Each skill stands alone, but they were built as one loop: decide, build, break
-it yourself, then answer the humans.
+it yourself, answer the humans, then gather the evidence before it ships.
 
 ```mermaid
 flowchart TD
@@ -48,10 +48,12 @@ flowchart TD
     pr(["open the PR"])
     prr["<b>/lunar:pr-review</b><br/><i>triage review comments one at a time</i>"]
     g3{{"GATE 3 &nbsp; approve each reply before it posts"}}
+    qa["<b>/lunar:qa-plan</b><br/>writes _qa/&lt;slug&gt;-qa.md, then runs it with you<br/><i>the checks to work through before it ships,<br/>each with the evidence it needs</i>"]
     merge(["merge"])
     tasks["<b>/lunar:gh-tasks</b><br/><i>what's next, and what got deferred<br/>on a board that outlives the machine</i>"]
 
-    idea --> fp1 --> g1 --> fp2 --> g2 --> impl --> adv --> pr --> prr --> g3 --> merge
+    idea --> fp1 --> g1 --> fp2 --> g2 --> impl --> adv --> pr --> prr --> g3
+    g3 --> qa --> merge
     impl --- dbg
     merge --> tasks --> idea
 
@@ -59,7 +61,7 @@ flowchart TD
     classDef gate fill:#5c3a1a,stroke:#c98b3a,stroke-width:2px,color:#fdf0dd
     classDef artifact fill:#3a3a3a,stroke:#888,color:#eee
 
-    class fp1,fp2,impl,adv,prr,dbg,tasks skill
+    class fp1,fp2,impl,adv,prr,qa,dbg,tasks skill
     class g1,g2,g3 gate
     class idea,pr,merge artifact
 ```
@@ -196,6 +198,46 @@ scores it for you — choosing the edit and reading the result stay yours, exact
 as on the manual path. What the scoped path adds is the shortlist and the safe
 place to work. There is no coverage map either: you pick the lines that carry
 real risk.
+
+#### `/lunar:qa-plan` — what to check before it ships
+
+**Use it for:** a built change you are about to deploy — a PR, a branch, a
+release — when you want a checklist to work through and evidence that it works,
+not only a green CI run.
+
+```
+/lunar:qa-plan PR #123
+/lunar:qa-plan what should I test before releasing v1.5.0
+/lunar:qa-plan this branch, with _plans/csv-export-plan.md as context
+/lunar:qa-plan run _qa/release-v1-5-0-qa.md
+```
+
+It reads the change, and the feature plan if there is one, then asks up to four
+questions before going further: the target, which kinds of check to look for,
+the acceptance criteria when no plan states them, and where you can actually
+verify. It then looks at the change once for each kind of check — does it work,
+edge cases, failure modes, what it might break, and the deploy itself when the
+change carries config or a migration. Before writing anything, it asks you about
+whatever the repository does not say, such as how to reach an environment or
+which test accounts exist.
+
+The result is `_qa/<slug>-qa.md`. Every check says what to do, whether an agent
+or a human can run it, and what counts as evidence that it passed, and its result
+line starts as `not run`. A matrix shows which surface and kind of check each one
+covers, and says `not assessed` wherever nobody looked.
+
+Building the plan runs nothing. Running it, in the same session or a later one,
+is a second step: it reads the plan and the change, tells you which checks it can
+do itself and which need you, and waits for you to agree. It then does its share
+and shows you the evidence, and walks you through yours one at a time, with the
+commands to run, or a script it writes under `_qa/<slug>/`, and what you should
+see. Each result goes on the check's result line as it happens, with its
+evidence: the command and its output, or what you saw. A run never deploys,
+publishes or touches shared data unless you hand it that check by name, and it
+changes nothing in the plan but the results and the status line, so a stopped
+run picks up at the first check still `not run`.
+
+Both steps work in your session, with no subagents.
 
 #### `/lunar:pr-review` — work through review comments
 
@@ -366,7 +408,7 @@ anything here.
 ## Prerequisites
 
 Claude Code, plus whatever the skills you actually use shell out to. You get all
-eight either way — nothing here is installed piecemeal — so a missing dependency
+nine either way — nothing here is installed piecemeal — so a missing dependency
 only matters when you reach for that skill:
 
 | Skill | Needs |
@@ -379,13 +421,14 @@ only matters when you reach for that skill:
 | **adversarial-review** | nothing beyond Claude Code |
 | **feature-planning** | nothing beyond Claude Code |
 | **mutation-test** | nothing beyond Claude Code |
+| **qa-plan** | nothing beyond Claude Code; `gh` to name a PR as the target |
 
 Each script checks its own dependencies first and names what's missing, rather
 than failing partway through a query.
 
 ## Install
 
-Everything here is one plugin, `lunar`. Installing it gets all eight skills,
+Everything here is one plugin, `lunar`. Installing it gets all nine skills,
 and each is invoked as `/lunar:<name>`.
 
 There are two ways to point Claude Code at it, and **you can only have one at a
@@ -461,7 +504,7 @@ Per-project config is separate again — see [Per-project setup](#per-project-se
 
 ### Checking it worked
 
-Type `/lunar:` in a session; the eight skills should complete. If they do not, the
+Type `/lunar:` in a session; the nine skills should complete. If they do not, the
 plugin is not loaded, and no amount of permission tinkering will help.
 
 `which hdx_query.sh` is **not** a useful test. Claude Code puts the plugin's `bin/`

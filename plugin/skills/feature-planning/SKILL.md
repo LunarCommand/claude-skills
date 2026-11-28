@@ -7,6 +7,8 @@ description: Use this skill whenever a user wants to plan or implement a new fea
 
 A structured workflow with two human approval gates before any code is written. Claude is expected to actively contribute thinking — judge the proposed approach, poke holes in the requirements, surface missed opportunities and alternatives, and be opinionated — not just transcribe requirements into a task list.
 
+It predicts the automated tests a feature should have, before the code exists. For the checks someone runs before deploying the built change, manual ones included, use `qa-plan`; its *Where this sits* table maps all four verification skills.
+
 ## Right-sizing the plan
 
 The templates in this skill show the **maximum** shape. Scale the *depth* of each section to the feature — **never drop a heading** (silently skipping a section hides what wasn't considered), but let a small feature collapse a section to a single line or an explicit `None — <reason>` (e.g. "No invariants — stateless pure transform").
