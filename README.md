@@ -232,10 +232,11 @@ do itself and which need you, and waits for you to agree. It then does its share
 and shows you the evidence, and walks you through yours one at a time, with the
 commands to run, or a script it writes under `_qa/<slug>/`, and what you should
 see. Each result goes on the check's result line as it happens, with its
-evidence: the command and its output, or what you saw. A run never deploys,
-publishes or touches shared data unless you hand it that check by name, and it
-changes nothing in the plan but the results and the status line, so a stopped
-run picks up at the first check still `not run`.
+evidence: the command and its output, or what you saw, with any secret in them
+redacted. A run never deploys, publishes or touches shared data unless you hand
+it that check by name, and it changes nothing in the plan but the results and the
+status line, so a stopped run picks up at the first check still `not run`. Say
+"carry on with the QA plan" and it finds the plan you were part way through.
 
 Both steps work in your session, with no subagents.
 
