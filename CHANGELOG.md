@@ -14,26 +14,7 @@ update only when `version` changes — see [docs/RELEASING.md](docs/RELEASING.md
 This project follows [Keep a Changelog](https://keepachangelog.com/) loosely and
 [Semantic Versioning](https://semver.org/).
 
-## v1.5.0 — 2026-11-27
-
-### adversarial-review
-
-- **`adversarial_review_path.sh` finds an engine in any skill, not only this
-  one.** It searched `adversarial-review`'s own folder, so no other skill could
-  ship a workflow engine. It now searches every skill in the copy of the plugin
-  that contains it, and still never another copy. A name that more than one
-  skill ships is refused rather than resolved to whichever it found first, which
-  also means `adversarial_review_path.sh SKILL.md` is now refused: every skill
-  has one. Engine names, which is what the skill passes, resolve as before.
-
-### feature-planning
-
-- **Ticking off a task no longer changes the plan's recorded hash.** v1.4.0
-  began recording the plan's hash when it is approved, and Step 5 ticks tasks
-  off as it goes, so the first tick made an approved plan look changed to any
-  later check. The hash now reads every ticked box as unticked, so it moves only
-  when the plan's content does. A plan with no ticks hashes as it did before; an
-  approved plan already under way needs its hash recorded once more.
+## Unreleased
 
 ### qa-plan
 
@@ -61,6 +42,33 @@ This project follows [Keep a Changelog](https://keepachangelog.com/) loosely and
 
 ### Repository
 
+- **The refutation-mandate parity check names its engines in one list**, which
+  both the missing-file guard and the comparison read, so adding an engine is a
+  one-line change.
+
+## v1.5.0 — 2026-11-27
+
+### adversarial-review
+
+- **`adversarial_review_path.sh` finds an engine in any skill, not only this
+  one.** It searched `adversarial-review`'s own folder, so no other skill could
+  ship a workflow engine. It now searches every skill in the copy of the plugin
+  that contains it, and still never another copy. A name that more than one
+  skill ships is refused rather than resolved to whichever it found first, which
+  also means `adversarial_review_path.sh SKILL.md` is now refused: every skill
+  has one. Engine names, which is what the skill passes, resolve as before.
+
+### feature-planning
+
+- **Ticking off a task no longer changes the plan's recorded hash.** v1.4.0
+  began recording the plan's hash when it is approved, and Step 5 ticks tasks
+  off as it goes, so the first tick made an approved plan look changed to any
+  later check. The hash now reads every ticked box as unticked, so it moves only
+  when the plan's content does. A plan with no ticks hashes as it did before; an
+  approved plan already under way needs its hash recorded once more.
+
+### Repository
+
 - **`validate.sh` runs the resolver instead of only checking its spelling.**
   Each bundled engine has to resolve to its own path in the checkout, and a
   path-shaped, unknown or shared name has to be refused. Copies of the script in
@@ -76,10 +84,6 @@ This project follows [Keep a Changelog](https://keepachangelog.com/) loosely and
   runs it on macOS too, so the command is proven on that awk as well. The
   sentences describing which checks are syntactic no longer list the
   exceptions by name, since each new one made the list wrong.
-
-- **The refutation-mandate parity check names its engines in one list**, which
-  both the missing-file guard and the comparison read, so adding an engine is a
-  one-line change.
 
 ## v1.4.0 — 2026-11-26
 
