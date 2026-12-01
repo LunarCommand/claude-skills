@@ -55,7 +55,7 @@ numbers for one thing is a drift waiting to happen.
 
    `SKIP_VERSION_CHECK=1` bypasses the check entirely. It exists for a clone with
    no tags available; using it to get past a genuine un-bumped version ships a
-   change nobody will be offered.
+   change no existing install will receive.
 
 2. **Bring `CHANGELOG.md` up to date.** Move `Unreleased` into a new
    `## vX.Y.Z — <date>` section, with one subsection per skill that changed and a
@@ -68,12 +68,11 @@ numbers for one thing is a drift waiting to happen.
    remembering to copy one into the other.
 
    **If the version moved more than once since the last tag, say so in the
-   section.** The bump is what ships, so every intermediate version was offered
-   to anyone who updated while it sat on `main` — it reached users without ever
-   being tagged. Name it and the day it landed, or someone running that version
-   goes looking for its section and finds the number nowhere in the file. `1.1.0`
-   is the worked example: it shipped on 2026-10-29 and is covered by the
-   `v1.2.0` section.
+   section.** The bump is what ships, so every intermediate version reached
+   anyone who updated while it sat on `main`, without ever being tagged. Name it
+   and the day it landed, or someone running that version goes looking for its
+   section and finds the number nowhere in the file. `1.1.0` is the worked
+   example: it shipped on 2026-10-29 and is covered by the `v1.2.0` section.
 
 3. **Sweep the docs for stale wording.** For each behaviour change, grep for the
    old spelling — command names, flags, file paths, prerequisites — across
@@ -101,10 +100,10 @@ numbers for one thing is a drift waiting to happen.
    The heading dates the **tag**, not the day the version reached users — and
    there is no single such day. Whenever the bump lands on `main` before the tag
    is cut, a fresh install gets the new version from that earlier day, and
-   anyone already installed is offered an update from it but has the version
-   only once they take it. That is expected rather than a defect: this section
-   becomes the Release notes verbatim, so its heading labels the bookmark being
-   published, and the tag itself is the only date a reader can verify.
+   anyone already installed gets it the next time they refresh the marketplace.
+   That is expected rather than a defect: this section becomes the Release notes
+   verbatim, so its heading labels the bookmark being published, and the tag
+   itself is the only date a reader can verify.
 
 5. **Review what is about to ship.** `git diff <last-tag>..main` alongside the new
    CHANGELOG section, read together, before anything is tagged.
@@ -147,16 +146,19 @@ numbers for one thing is a drift waiting to happen.
 
 ## Verifying a release reached users
 
-The honest check is to install as a stranger would. These are Claude Code
-commands, typed in a session — not shell:
+The honest check is to update as a user would. On a machine that already has
+lunar, this one Claude Code command is the whole update. Type it in a session;
+it is not shell:
 
 ```
 /plugin marketplace update lunar-skills
-/plugin install lunar@lunar-skills
 ```
 
-Third-party marketplaces have auto-update **off** by default, so an existing user
-sees a new version after `/plugin marketplace update`, not automatically.
+Third-party marketplaces have auto-update **off** by default, so nothing moves
+until someone runs that. When they do, the new version installs there and then,
+with no separate offer to accept. On the 1.6.0 release, the refresh alone took
+an install from 1.5.0 to 1.6.0. A machine that has never had lunar adds the
+marketplace and runs `/plugin install lunar@lunar-skills` instead.
 
 That updates. It does not confirm. Three checks, in the order worth running
 them:
@@ -188,7 +190,7 @@ them:
 2. **A capability the release added**, from the shell — a `--help` on a new
    script is enough, and it proves the loaded copy is the new one without
    reading any metadata. Skills and `PATH` load at startup, so restart the
-   session after installing or this answers for the old copy.
+   session after updating or this answers for the old copy.
 
 3. **Which copy loaded**, when the first two disagree:
 
