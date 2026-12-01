@@ -102,7 +102,13 @@ pr_review_parse_comments.sh $REPO $PR --id <comment_id>
   where the headline sentence's findings land, and the only case that counts
   toward the unanchored total.
 
-Two bodies mean something specific:
+**The body opens with a verdict and a headline sentence.** The verdicts seen so
+far are `🟢 Approval recommended`, `🟡 Changes recommended` and `🔵 Needs a
+closer look`. Show the user both as they stand. Act on the headline, not the
+verdict: a `🔵` verdict has come with a headline naming a defect and with one
+asking for a check by hand, and the two are handled differently below.
+
+Three bodies mean something specific:
 
 - *"Copilot wasn't able to review any files in this pull request"* — nothing was
   reviewed. Report that as an absent review, never as a clean one. One
@@ -110,6 +116,13 @@ Two bodies mean something specific:
 - *"No open issues"* beside a headline describing a defect — the headline covers
   issues from earlier pushes too. Check whether each one is still true at the
   head rather than assuming the list is complete.
+- *"No open issues"* beside a headline asking for a check by hand, such as
+  *"human verification remains necessary"*. The case above says something in
+  the change is wrong; this one says something has not been checked. It is not
+  a finding, since no code change settles it and no reply answers it. Nor is it
+  a clean review. Quote it to the user as a check someone still has to run,
+  leave it out of Step 2, and list it in Step 3. `/lunar:qa-plan` is where a
+  check like this gets steps and evidence.
 
 **Read every `<details>` block in the body, not only the open one.** The body is
 collapsed sections and findings live in more than one of them:
@@ -130,6 +143,10 @@ never one you read off a count.
 
 Do not evaluate or act on any comment yet. Tell the user:
 **"Found N unresolved threads and M findings with no thread of their own on PR #$PR in $REPO. I'll go through them one at a time for your approval."**
+
+In the same message, give the latest verdict and its headline, and quote every
+check by hand that any body asks for. Say that each needs someone to run it, so
+it is not among the items to go through.
 
 ---
 
@@ -251,6 +268,9 @@ PR #$PR Review Summary
 📄 Answered without a thread (N):
   • lib/payments.ts — review-body finding, replied as a PR comment
 
+🔍 Needs checking by hand (N):
+  • browser rendering and slide overflow — asked for in a review body
+
 Total threads resolved: N
 ```
 
@@ -260,6 +280,8 @@ Total threads resolved: N
 - ALWAYS read the review bodies as well as the threads, and every `<details>`
   block in them — Step 1 says which blocks hold what
 - NEVER conclude a PR is clean from a count — Step 1 says why none is a floor
+- NEVER report a review that asks for a check by hand as clean, and never queue
+  that check as a finding — Step 1
 - ALWAYS check an outdated thread, or one not on the head, against the current
   file before giving a verdict — Step 2a
 - ALWAYS use the bundled scripts for all GitHub API calls — never call `gh api` directly, never use shell pipes or redirects

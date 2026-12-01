@@ -14,6 +14,21 @@ update only when `version` changes — see [docs/RELEASING.md](docs/RELEASING.md
 This project follows [Keep a Changelog](https://keepachangelog.com/) loosely and
 [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### pr-review
+
+- **A review that asks for a check by hand no longer reads as clean.** Copilot's
+  review body opens with a verdict and a headline sentence. Under `🔵 Needs a
+  closer look` with "No open issues", the headline can ask for something to be
+  checked by hand, such as how a page renders in a browser, rather than name a
+  defect. The skill's rules covered only a headline naming a defect, so nothing
+  said what to do with this one: it could be reported as a clean review, or
+  treated as a finding to fix and answer. The skill now shows the verdict and
+  headline, quotes the check as one someone still has to run, and lists it in
+  the summary under its own heading, with no fix or reply proposed. It points to
+  `/lunar:qa-plan` for turning the check into one with evidence.
+
 ## v1.6.0 — 2026-11-28
 
 ### qa-plan
