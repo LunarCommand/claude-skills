@@ -62,7 +62,7 @@ plugin that never loaded, and they are fixed in opposite places.
 | Finding | What it is | What to do |
 | --- | --- | --- |
 | `install kind: a checkout` | A `directory` marketplace is loading a working tree | Expected when developing the toolkit. On a consumer machine it means two install routes collided |
-| `not loaded` under Install record | The install record describes a copy that is **not** running | The record is stale, not wrong. Trust the Plugin section's `loaded from` |
+| `not loaded` under Install record | The install record describes a copy that is **not** running | Read the line under it. *A session keeps the copy it started with*: an update installed a newer copy, so restart Claude Code to load it. *A directory marketplace wins over the cache*: the record is stale, not wrong, so trust the Plugin section's `loaded from` |
 | `script rules: N of M` | Scripts with no allowlist rule | The template was not merged, or was merged at an older version. See below |
 | `by design: … prompts on purpose` | A deliberate absence, declared in the script's own header | Nothing to do. Never "fix" it by adding a rule |
 | `deny: N of 7` | The environment deny block is incomplete | Real exposure: these scripts take API keys from the environment, so `env` prints a live key into the transcript |

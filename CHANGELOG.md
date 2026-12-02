@@ -14,7 +14,7 @@ update only when `version` changes — see [docs/RELEASING.md](docs/RELEASING.md
 This project follows [Keep a Changelog](https://keepachangelog.com/) loosely and
 [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## v1.6.2 — 2026-12-02
 
 ### setup
 
@@ -24,7 +24,15 @@ This project follows [Keep a Changelog](https://keepachangelog.com/) loosely and
   newer copy than the one running. It blamed a directory marketplace for that,
   which is the reason only when a checkout is loaded. When the running copy is
   itself an installed one, it now says a session keeps the copy it started with,
-  and to restart Claude Code to load the new one.
+  and to restart Claude Code to load the new one. The setup skill's table of
+  findings tells the two cases apart the same way.
+
+### Repository
+
+- **The README says the marketplace refresh is the whole update.** It installs
+  the new version with no separate offer to accept, and `lunar_doctor.sh` shows
+  that version once Claude Code restarts. `docs/RELEASING.md` checks a release
+  the same way.
 
 ## v1.6.1 — 2026-12-01
 
