@@ -145,7 +145,10 @@ for e in entries:
     if install_path and install_path != loaded:
         say('warn', 'not loaded',
             'this record is for %s, which is NOT the copy running' % r(install_path))
-        say('warn', '', 'a directory marketplace wins over the cache; the record is stale here')
+        if '/plugins/cache/' in loaded:
+            say('warn', '', 'a session keeps the copy it started with; restart Claude Code to load this one')
+        else:
+            say('warn', '', 'a directory marketplace wins over the cache; the record is stale here')
 PY
 fi
 

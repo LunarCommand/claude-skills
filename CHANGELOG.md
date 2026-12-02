@@ -14,6 +14,18 @@ update only when `version` changes — see [docs/RELEASING.md](docs/RELEASING.md
 This project follows [Keep a Changelog](https://keepachangelog.com/) loosely and
 [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### setup
+
+- **`lunar_doctor.sh` gives the right reason when a session predates an
+  update.** Run in the same session as `/plugin marketplace update`, the doctor
+  answers for the copy the session started with, so the install record names a
+  newer copy than the one running. It blamed a directory marketplace for that,
+  which is the reason only when a checkout is loaded. When the running copy is
+  itself an installed one, it now says a session keeps the copy it started with,
+  and to restart Claude Code to load the new one.
+
 ## v1.6.1 — 2026-12-01
 
 ### pr-review
