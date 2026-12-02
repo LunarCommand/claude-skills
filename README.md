@@ -447,7 +447,10 @@ the choice is which route you want, and switching means removing the other.
 
 Claude Code copies the plugin into a versioned cache. Updates arrive through
 `/plugin marketplace update lunar-skills`, and only when the version changes —
-third-party marketplaces do not auto-update.
+third-party marketplaces do not auto-update. That refresh is the whole update:
+it installs the new version with no separate offer to accept. Restart Claude
+Code, and `lunar_doctor.sh` then shows the version you have and the commit it
+came from.
 
 ### From a local clone
 
