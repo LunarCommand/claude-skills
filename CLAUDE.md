@@ -38,7 +38,8 @@ There is exactly one install route: the marketplace. Two ways to point at it —
 
 - **From GitHub** — `/plugin marketplace add LunarCommand/claude-skills`, then
   `/plugin install lunar@lunar-skills`. Claude Code copies the plugin into a
-  versioned cache under `~/.claude/plugins/cache/`, so an update means a new tag.
+  versioned cache under `~/.claude/plugins/cache/`, so an update means a version
+  bump on `main` — see `docs/RELEASING.md`.
 - **From a local clone** (how this repo is developed) — add a marketplace with a
   `directory` source pointing at the checkout:
 
