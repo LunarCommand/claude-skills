@@ -7,9 +7,9 @@ There is no publish step. No workflow to trigger, nothing uploaded anywhere.
 `/plugin marketplace add LunarCommand/claude-skills` reads this repository's
 **default branch**, so the moment a change lands on `main` it is what new
 installs receive. For people who *already* installed a plugin, one field decides
-whether they ever see the change:
+whether they ever get the change:
 
-> A marketplace client offers an update only when the plugin's `version` in
+> A marketplace refresh installs an update only when the plugin's `version` in
 > `plugin/.claude-plugin/plugin.json` changes.
 
 Merge a fix without bumping that field and every existing user keeps running the
