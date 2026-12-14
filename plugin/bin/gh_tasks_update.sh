@@ -238,8 +238,6 @@ FIELDS_TOTAL="$(gh_tasks_resolved "$RESOLVED" FIELDSTOTAL)"
 B_PUBLIC="$(gh_tasks_resolved "$RESOLVED" BOARDPUBLIC)"
 FIELD_PAGE="$(gh_tasks_field_page)" || exit $?
 
-DIRECT=0
-[[ -n "$NOTE" || -n "$PARENT" || "$HAVE_TITLE" -eq 1 || "$HAVE_MS" -eq 1 ]] && DIRECT=1
 FIELD_WRITE=0
 [[ ${#SETS[@]} -gt 0 || ${#CLEARS[@]} -gt 0 ]] && FIELD_WRITE=1
 
@@ -287,17 +285,6 @@ done
 
 AUTOCLOSE=false
 [[ "$STATUS_SET" -eq 1 && "$STATE" == OPEN ]] && AUTOCLOSE="$(gh_tasks_board_autocloses "$LOGIN" "$NUMBER")"
-ISSUE_WRITE="$(gh_tasks_issue_write "$DIRECT" "$STATUS_SET" "$AUTOCLOSE" "$STATE")"
-# Said ahead of a refusal as well as in the warnings, so a dry run that refuses
-# still says the change can close the issue.
-CLOSE_LINE=""
-case "$AUTOCLOSE" in
-  (true)       CLOSE_LINE="Setting Status can close #$ISSUE: board $NUMBER's Auto-close workflow is on, and closes the issue when Status reaches the done value." ;;
-  (unknown)    CLOSE_LINE="Setting Status can close #$ISSUE: board $NUMBER's workflow list does not show whether Auto-close is on, and when it is, it closes the issue when Status reaches the done value." ;;
-  (unreadable) CLOSE_LINE="Setting Status can close #$ISSUE: board $NUMBER's workflows could not be read, so whether Auto-close is on is unknown; a retry may settle it." ;;
-esac
-gh_tasks_write_guard "$DECLARED" "$VIS" "$REPO" "$B_PUBLIC" \
-  "$ISSUE_WRITE" "$FIELD_WRITE" "$PUBLIC_OK" "board $NUMBER under $LOGIN" "$CLOSE_LINE"
 
 WARNINGS=""
 add_warning() {
@@ -323,8 +310,9 @@ fi
 
 [[ -z "$ITEM_ID" ]] && add_warning "issue #$ISSUE is not on board $NUMBER under $LOGIN"
 
-# The title and milestone are settled before the first write, so a misspelled
-# milestone refuses while nothing has changed.
+# The title and milestone are settled before the guard and the first write. One
+# already in place sends nothing, so it is no write to the issue, and a
+# misspelled milestone refuses while nothing has changed.
 TITLE_SKIP=0
 if [[ "$HAVE_TITLE" -eq 1 ]]; then
   if [[ "$(gh_tasks_json_string "$TITLE_NEW")" == "$I_TITLE" ]]; then
@@ -386,6 +374,22 @@ if [[ "$HAVE_MS" -eq 1 ]]; then
     fi
   fi
 fi
+
+DIRECT=0
+[[ -n "$NOTE" || -n "$PARENT" ]] && DIRECT=1
+[[ "$HAVE_TITLE" -eq 1 && "$TITLE_SKIP" -eq 0 ]] && DIRECT=1
+[[ "$HAVE_MS" -eq 1 && "$MS_SKIP" -eq 0 ]] && DIRECT=1
+ISSUE_WRITE="$(gh_tasks_issue_write "$DIRECT" "$STATUS_SET" "$AUTOCLOSE" "$STATE")"
+# Said ahead of a refusal as well as in the warnings, so a dry run that refuses
+# still says the change can close the issue.
+CLOSE_LINE=""
+case "$AUTOCLOSE" in
+  (true)       CLOSE_LINE="Setting Status can close #$ISSUE: board $NUMBER's Auto-close workflow is on, and closes the issue when Status reaches the done value." ;;
+  (unknown)    CLOSE_LINE="Setting Status can close #$ISSUE: board $NUMBER's workflow list does not show whether Auto-close is on, and when it is, it closes the issue when Status reaches the done value." ;;
+  (unreadable) CLOSE_LINE="Setting Status can close #$ISSUE: board $NUMBER's workflows could not be read, so whether Auto-close is on is unknown; a retry may settle it." ;;
+esac
+gh_tasks_write_guard "$DECLARED" "$VIS" "$REPO" "$B_PUBLIC" \
+  "$ISSUE_WRITE" "$FIELD_WRITE" "$PUBLIC_OK" "board $NUMBER under $LOGIN" "$CLOSE_LINE"
 
 # The parent is looked up before the first write, so a missing one refuses
 # while nothing has changed.

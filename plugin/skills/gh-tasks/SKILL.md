@@ -203,7 +203,8 @@ A change to board fields alone is judged by the board instead.
 issue, and a field value is as visible as the board holding it. So a field
 change on a private board needs no `--public-ok`, even for an issue in a public
 repository, and a field change on a public board needs it, whatever the
-repository. Status can be the exception, below. Add a note, a title, a milestone or a parent to the same call and
+repository. Status can be the exception, below. Add a note or a parent to the
+same call, or a title or milestone that differs from the one the issue has, and
 the repository's rule applies again.
 
 One exception covers Status. GitHub's built-in "Auto-close issue" workflow, on
