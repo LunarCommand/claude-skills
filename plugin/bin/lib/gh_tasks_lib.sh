@@ -512,6 +512,7 @@ GH_TASKS_RESOLVE_QUERY='query($login: String!, $num: Int!, $owner: String!, $nam
         number
         title
         url
+        public
         fields(first: __FIELDPAGE__) {
           totalCount
           nodes {
@@ -557,6 +558,7 @@ GH_TASKS_RESOLVE_JQ='
   "FIELDSTOTAL\t\($p.fields.totalCount // 0)",
   "BOARDTITLE\t\($p.title | tojson)",
   "BOARDURL\t\($p.url | tojson)",
+  "BOARDPUBLIC\t\($p.public // false)",
   (($p.fields.nodes // [])[] | select(.name != null) | . as $f |
     "FIELD\t\($f.dataType)\t\($f.id)\t\($f.name)",
     (($f.options // [])[] | "OPTION\t\($f.id)\t\(.id)\t\(.name)"),
@@ -610,7 +612,11 @@ gh_tasks_resolved() {
 # and `area` matching `Area` is the whole point of folding the case.
 gh_tasks_field_id() {
   local resolved="$1" want="$2" hit
-  hit="$(printf '%s\n' "$resolved" | awk -F'\t' -v want="$want" '
+  # ENVIRON, not -v: awk reads backslash escapes in a -v value, which would
+  # change a name holding a backslash before it was compared. The "" keeps it
+  # text, since awk compares two number-like strings as numbers: 1.1 == 1.10.
+  hit="$(printf '%s\n' "$resolved" | GH_TASKS_WANT="$want" awk -F'\t' '
+    BEGIN { want = ENVIRON["GH_TASKS_WANT"] "" }
     $1 == "FIELD" {
       name = $4; for (i = 5; i <= NF; i++) name = name "\t" $i
       if (name == want)                    { exact[++e] = $3 "\t" $2 "\t" name }
@@ -647,7 +653,11 @@ gh_tasks_field_list() {
 # name as the board spells it.
 gh_tasks_option_id() {
   local resolved="$1" field="$2" want="$3" label="$4" hit
-  hit="$(printf '%s\n' "$resolved" | awk -F'\t' -v fid="$field" -v want="$want" '
+  # ENVIRON, not -v: awk reads backslash escapes in a -v value, which would
+  # change a name holding a backslash before it was compared. The "" keeps it
+  # text, since awk compares two number-like strings as numbers: 1.1 == 1.10.
+  hit="$(printf '%s\n' "$resolved" | GH_TASKS_WANT="$want" awk -F'\t' -v fid="$field" '
+    BEGIN { want = ENVIRON["GH_TASKS_WANT"] "" }
     $1 == "OPTION" && $2 == fid {
       name = $4; for (i = 5; i <= NF; i++) name = name "\t" $i
       if (name == want)                        { exact[++e] = $3 "\t" name }
@@ -686,7 +696,11 @@ gh_tasks_option_id() {
 # that echoes the request cannot show that.
 gh_tasks_label_id() {
   local resolved="$1" want="$2" repo="$3" hit total read_n status=0
-  hit="$(printf '%s\n' "$resolved" | awk -F'\t' -v want="$want" '
+  # ENVIRON, not -v: awk reads backslash escapes in a -v value, which would
+  # change a name holding a backslash before it was compared. The "" keeps it
+  # text, since awk compares two number-like strings as numbers: 1.1 == 1.10.
+  hit="$(printf '%s\n' "$resolved" | GH_TASKS_WANT="$want" awk -F'\t' '
+    BEGIN { want = ENVIRON["GH_TASKS_WANT"] "" }
     $1 == "LABEL" {
       name = $3; for (i = 4; i <= NF; i++) name = name "\t" $i
       if (name == want)                        { exact = $2 "\t" name; exit }
@@ -717,6 +731,77 @@ gh_tasks_label_id() {
   printf '%s' "$hit"
 }
 
+# Read only when --milestone is given. The server filters on the title, ignoring
+# case and matching substrings, so every exact and case-folded candidate comes
+# back and gh_tasks_milestone_pick chooses among them. CURRENT carries the
+# issue's milestone, empty when it has none.
+GH_TASKS_MILESTONE_QUERY='query($owner: String!, $name: String!, $num: Int!, $q: String!) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $num) { milestone { title } }
+    milestones(first: 100, query: $q, states: [OPEN, CLOSED]) {
+      totalCount
+      nodes { id state title }
+    }
+  }
+}'
+GH_TASKS_MILESTONE_JQ='
+  (.data.repository) as $r |
+  "CURRENT\t\($r.issue.milestone.title // "")",
+  "MILESTONESTOTAL\t\($r.milestones.totalCount // 0)",
+  (($r.milestones.nodes // [])[] | "MILESTONE\t\(.id)\t\(.state)\t\(.title)")'
+
+# Prints the tagged lines above for issue $2 in repository $1, with candidates
+# for the title $3. Returns gh_tasks_api's status.
+gh_tasks_milestone_lookup() {
+  local repo="$1" issue="$2" want="$3"
+  gh_tasks_api -f owner="${repo%%/*}" -f name="${repo#*/}" -F num="$issue" \
+    -f q="$want" -f query="$GH_TASKS_MILESTONE_QUERY" --jq "$GH_TASKS_MILESTONE_JQ"
+}
+
+# Picks the milestone titled $2 from the MILESTONE lines in $1, exactly first
+# and then ignoring case, and prints "id<TAB>state<TAB>title". GitHub allows two
+# titles that differ only in case, so more than one candidate at the level that
+# matched is refused rather than chosen. Returns 2 when nothing matched, so the
+# caller can list what does exist, and 1 for every other refusal.
+gh_tasks_milestone_pick() {
+  local lines="$1" want="$2" repo="$3" out kind
+  # ENVIRON, not -v: awk reads backslash escapes in a -v value, which would
+  # change a name holding a backslash before it was compared. The "" keeps it
+  # text, since awk compares two number-like strings as numbers: 1.1 == 1.10.
+  out="$(printf '%s\n' "$lines" | GH_TASKS_WANT="$want" awk -F'\t' '
+    BEGIN { want = ENVIRON["GH_TASKS_WANT"] "" }
+    $1 == "MILESTONESTOTAL" { total = $2 + 0 }
+    $1 == "MILESTONE" {
+      t = $4; for (i = 5; i <= NF; i++) t = t "\t" $i
+      read_n++
+      if (t == want) { ne++; exact = $2 "\t" $3 "\t" t; et[ne] = t }
+      else if (tolower(t) == tolower(want)) { nf++; fold = $2 "\t" $3 "\t" t; ft[nf] = t }
+    }
+    END {
+      if (ne == 1) { print "HIT\t" exact; exit }
+      if (ne > 1)  { for (i = 1; i <= ne; i++) print "AMBIG\t" et[i]; exit }
+      if (total > read_n) { print "UNREAD\t" read_n "\t" total; exit }
+      if (nf == 1) { print "HIT\t" fold; exit }
+      if (nf > 1)  { for (i = 1; i <= nf; i++) print "AMBIG\t" ft[i]; exit }
+      print "NONE"
+    }')"
+  kind="${out%%$'\t'*}"
+  case "$kind" in
+    (HIT) printf '%s' "${out#HIT$'\t'}"; return 0 ;;
+    (AMBIG)
+      echo "Error: more than one milestone on $repo is titled '$want':" >&2
+      printf '%s\n' "$out" | awk '{ sub(/^AMBIG\t/, "    "); print }' >&2
+      echo "  Name it with the exact case it has." >&2 ;;
+    (UNREAD)
+      echo "Error: too many milestones on $repo contain '$want' to read them all," >&2
+      echo "  and none of those read is titled exactly that. Name it exactly." >&2 ;;
+    (*)
+      echo "Error: $repo has no milestone titled '$want'." >&2
+      return 2 ;;
+  esac
+  return 1
+}
+
 # ProjectV2CustomFieldType -- GitHub's own enum of the field types a project
 # defines, which is exactly the set `updateProjectV2ItemFieldValue` accepts. Every
 # other dataType on a board is a view of the issue (its labels, its assignees,
@@ -727,10 +812,10 @@ gh_tasks_field_writable() {
   esac
   echo "Error: '$1' is a $2 field, which the board does not store." >&2
   case "$2" in
-    (TITLE)     echo "  It shows the issue's title; change the issue." >&2 ;;
+    (TITLE)     echo "  It shows the issue's title; change it with gh_tasks_update.sh --title." >&2 ;;
     (LABELS)    echo "  It shows the issue's labels; change them on the issue." >&2 ;;
     (ASSIGNEES) echo "  It shows the issue's assignees; change them on the issue." >&2 ;;
-    (MILESTONE) echo "  It shows the issue's milestone; change it on the issue." >&2 ;;
+    (MILESTONE) echo "  It shows the issue's milestone; set it with gh_tasks_update.sh --milestone." >&2 ;;
     (*)         echo "  It is derived from the issue and cannot be set." >&2 ;;
   esac
   exit 1
@@ -759,6 +844,80 @@ gh_tasks_visibility_guard() {
     echo "Refusing to write: $repo is PUBLIC, so this would be world-readable." >&2
     echo "  Pass --public-ok to write to it anyway." >&2
     exit 78
+  fi
+}
+
+# Decides a write by what it would make readable. A board field's value is as
+# visible as the board, whatever the issue's repository; anything written to the
+# issue is as visible as the repository. $5 and $6 are 1 when the write touches
+# the issue or the board's fields, and $8 names the board in a refusal. $9, when
+# given, is printed ahead of either visibility refusal: it says the write can
+# close the issue, which a refusal would otherwise hide.
+gh_tasks_write_guard() {
+  local declared="$1" vis="$2" repo="$3" board_public="$4"
+  local issue_write="$5" field_write="$6" ok="$7" board="$8" cause="${9:-}" repo_ok=1 mismatch=0
+  [[ "$issue_write" == 1 ]] && repo_ok="$ok"
+  # A declaration that disagrees with GitHub refuses for that reason first, and
+  # the line would sit over the wrong refusal.
+  case "$declared" in
+    (private|public)
+      [[ "$vis" == "$(printf '%s' "$declared" | tr '[:lower:]' '[:upper:]')" ]] || mismatch=1 ;;
+  esac
+  if [[ -n "$cause" && "$mismatch" -eq 0 && "$ok" != 1 ]] \
+     && { [[ "$issue_write" == 1 && "$vis" == PUBLIC ]] \
+          || [[ "$field_write" == 1 && "$board_public" == true ]]; }; then
+    echo "$cause" >&2
+  fi
+  gh_tasks_visibility_guard "$declared" "$vis" "$repo" "$repo_ok"
+  if [[ "$field_write" == 1 && "$board_public" == true && "$ok" != 1 ]]; then
+    echo "Refusing to write: $board is PUBLIC, so its field values are world-readable." >&2
+    echo "  Pass --public-ok to write to it anyway." >&2
+    exit 78
+  fi
+}
+
+# Prints true when board $2 under $1 has GitHub's built-in "Auto-close issue"
+# workflow on, which closes an issue when its Status reaches the done value the
+# board names, and unreadable when the workflows could not be read at all. The
+# API says whether the workflow is on but not which value triggers it.
+gh_tasks_board_autocloses() {
+  local out="" status=0
+  out="$(gh_tasks_api -f login="$1" -F num="$2" \
+    -f query='query($login: String!, $num: Int!) {
+      repositoryOwner(login: $login) {
+        ... on ProjectV2Owner {
+          projectV2(number: $num) { workflows(first: 50) { nodes { name enabled } } }
+        }
+      }
+    }' --jq '(.data.repositoryOwner.projectV2.workflows.nodes // [])[]
+      | "WORKFLOW\t\(.enabled)\t\(.name)"' 2>/dev/null)" || status=$?
+  if [[ "$status" -ne 0 ]]; then printf 'unreadable'; return 0; fi
+  gh_tasks_autoclose_pick "$out"
+}
+
+# Decides from the WORKFLOW lines in $1: true when an Auto-close workflow is
+# listed and on, false only when one is listed and off, and unknown otherwise.
+# A missing entry can be a failed read, a list cut short, or a token shown no
+# workflows, so it never counts as off.
+gh_tasks_autoclose_pick() {
+  printf '%s\n' "$1" | awk -F'\t' '
+    $1 == "WORKFLOW" {
+      name = $3; for (i = 4; i <= NF; i++) name = name "\t" $i
+      if (tolower(name) == "auto-close issue") { seen = 1; if ($2 == "true") on = 1 }
+    }
+    END { print (on ? "true" : (seen ? "false" : "unknown")) }'
+}
+
+# Prints 1 when a write counts as writing to the issue: $1 is 1 for a write
+# that does so directly, $2 is 1 when it sets the Status field, $3 is what
+# gh_tasks_board_autocloses said, and $4 is the issue's state. Setting Status on
+# a board that may close an open issue counts, since a close is as public as the
+# issue.
+gh_tasks_issue_write() {
+  if [[ "$1" == 1 ]] || { [[ "$2" == 1 && "$3" != false && "$4" == OPEN ]]; }; then
+    echo 1
+  else
+    echo 0
   fi
 }
 
@@ -813,6 +972,19 @@ gh_tasks_resolve_blame() {
 # leave a task behind.
 GH_TASKS_VALUE_ID=""
 GH_TASKS_VALUE_SHOWN=""
+
+# True when YYYY-MM-DD $1 names a day on the calendar. The shape alone lets
+# 2026-06-31 through, to fail at GitHub after earlier writes have landed.
+gh_tasks_real_date() {
+  local y=$((10#${1:0:4})) m=$((10#${1:5:2})) d=$((10#${1:8:2})) last=31
+  case "$m" in
+    (4|6|9|11) last=30 ;;
+    (2) last=28
+        if (( y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) )); then last=29; fi ;;
+  esac
+  (( m >= 1 && m <= 12 && d >= 1 && d <= last ))
+}
+
 gh_tasks_field_value() {
   local resolved="$1" fid="$2" kind="$3" name="$4" raw="$5" found
   GH_TASKS_VALUE_ID="$raw"
@@ -825,7 +997,7 @@ gh_tasks_field_value() {
         exit 1
       fi ;;
     (DATE)
-      if ! [[ "$raw" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+      if ! [[ "$raw" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || ! gh_tasks_real_date "$raw"; then
         echo "Error: field '$name' takes a date as YYYY-MM-DD; got: $raw" >&2
         exit 1
       fi ;;

@@ -34,8 +34,10 @@ the issue number came from anywhere but the user.
 An already-closed task is refused rather than closed again, which would rewrite
 the reason someone else had already settled on.
 
-The task's board fields are left alone. A board that tracks state in a field as
-well wants that field set with gh_tasks_update.sh, which this does not guess at.
+This writes nothing to the task's board fields. GitHub's "Item closed"
+workflow, on by default, sets Status when an issue closes. On a board without
+it, a field that tracks state wants setting with gh_tasks_update.sh, which this
+does not guess at.
 USAGE
 }
 

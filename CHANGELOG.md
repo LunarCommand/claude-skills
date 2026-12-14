@@ -14,6 +14,56 @@ update only when `version` changes — see [docs/RELEASING.md](docs/RELEASING.md
 This project follows [Keep a Changelog](https://keepachangelog.com/) loosely and
 [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### gh-tasks
+
+- **A task can be renamed.** `gh_tasks_update.sh --title` renames the issue.
+  Before, a changed title meant handing the user a `gh issue edit` command to
+  run. The skill proposes the new title with a note saying why, and waits, as it
+  does for a new task's title. The issue's timeline keeps the old title but not
+  the reason, so a rename with no note still goes through, with a warning.
+  (#75)
+- **A task can be put in a milestone.** `gh_tasks_update.sh --milestone`
+  matches the repository's milestones exactly and then ignoring case, the way
+  field values are matched, and `--milestone none` clears it. GitHub allows two
+  milestones whose titles differ only in case, so a name that matches both is
+  refused rather than guessed. An unknown name lists the open milestones, a
+  closed milestone is set with a warning, and a repository that has a milestone
+  named "none" has `--milestone none` refused as ambiguous. The milestone is
+  settled before anything is written. (#80)
+- **A field change on a private board no longer asks for `--public-ok`.**
+  `gh_tasks_update.sh` refused every write to an issue in a public repository,
+  including a change to board fields alone, which writes nothing to the issue.
+  A field value is as visible as the board that holds it, so a field-only change
+  is now judged by the board: it needs `--public-ok` on a public board and not
+  on a private one. A note, title, milestone or parent still follows the
+  repository, and so does Status on a board that can close the issue, below.
+- **`gh_tasks_update.sh` no longer closes a task silently through Status.**
+  GitHub turns on an "Auto-close issue" workflow for every new board, which
+  closes an issue when its Status reaches the board's done value, about a
+  second after the change. On a board where that workflow is on, or where the
+  script cannot tell, a Status change on an open issue now follows the
+  repository's `--public-ok` rule. It says the change can close the task, in a
+  warning or ahead of a refusal, and reports a close that comes within a few
+  seconds. The skill dry-runs a Status change to what may be the done value
+  first and treats one that can close as a close: propose it, wait, and close
+  with the note first.
+  `gh_tasks_add.sh` setting Status on a new task is not covered yet (#88).
+- **A misspelled field value no longer leaves an update half done.**
+  `gh_tasks_update.sh` checked each field's value just before writing it, so a
+  bad value after a good one stopped with the first already written and nothing
+  saying so. Every field name and value, and whether the parent exists, is now
+  checked before the first write, and a date has to exist on the calendar:
+  2026-06-31 is refused, by `gh_tasks_add.sh` too. When GitHub still refuses a
+  write part way, or the run is interrupted, the report names what landed and
+  what was being sent, which may have landed too.
+- **Names holding a backslash, or shaped like a number, match themselves.**
+  Field names, field values and labels were compared after awk had read
+  backslash escapes in them, so a value such as `C:\temp` never matched its own
+  spelling. Names shaped like numbers were compared as numbers, so `1.1`
+  matched `1.10`.
+
 ## v1.6.2 — 2026-12-02
 
 ### setup

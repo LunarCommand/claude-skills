@@ -23,8 +23,8 @@ directly:
   comments
 - `gh_tasks_add.sh --title "..."` — create a task: an issue in the destination
   repository, placed on the board, with its board fields set
-- `gh_tasks_update.sh <issue_number>` — change one task: its board fields, a
-  note appended as a comment, its parent
+- `gh_tasks_update.sh <issue_number>` — change one task: its board fields, its
+  title and milestone, a note appended as a comment, its parent
 - `gh_tasks_close.sh <issue_number>` — close a task with a reason, posting a
   note first
 - `gh_tasks_move.sh <issue_number>` — move a task within board order, to the
@@ -139,9 +139,13 @@ Both writers print JSON saying what they did, under `applied` or, for a dry run,
 
 **Draft first, show the user, then create.** A task's title and body are the
 user's words rather than yours, so propose them and wait before
-`gh_tasks_add.sh` runs. The same holds for a note. A field change the user asked
-for in so many words needs no second confirmation — the instruction is the
-approval, and gating every status flip makes the tool tedious enough to abandon.
+`gh_tasks_add.sh` runs. The same holds for a note, and for a new title on an
+existing task: propose it with a `--note` saying why it changed, and wait. The
+issue's timeline keeps the old title, but not the reason. A field change the
+user asked for in so many words needs no second confirmation — the instruction
+is the approval, and gating every status flip makes the tool tedious enough to
+abandon. A milestone the user named is that kind of change. The exception is a
+Status change that can close the task, below.
 
 **The body is never rewritten.** A task's body says what is true now and its
 comments are its history, so a correction, a reversal or a change of mind is
@@ -159,9 +163,25 @@ hand. The reason is `completed`, `not-planned` or `duplicate`, and a duplicate
 has to name what it duplicates with `--duplicate-of N`. An already-closed task
 is refused rather than closed again.
 
-Closing changes nothing on the board. A board that tracks state in a field as
-well wants that field set with `gh_tasks_update.sh`, which the close does not
-guess at.
+Closing writes nothing to the board itself. GitHub's "Item closed" workflow,
+on by default, sets Status when an issue closes. On a board without it, a field
+that tracks state wants setting with `gh_tasks_update.sh`, which the close does
+not guess at.
+
+**On a board with Auto-close on, setting Status to its done value is a close
+too.** It closes the issue with no note and no reason given. The script cannot
+read which value that is; by default it is Done, and when the board's values
+leave it unclear, ask the user. Its "can close" warning appears on every Status
+change the board could act on, whatever the value, so the warning tells you the
+board is one that closes, and the value tells you whether this change does.
+
+So before setting Status to what may be the done value, run the change with
+`--dry-run`. If the output says the change can close the task, treat it as a
+close even when the user asked for the field change in so many words: propose
+it and wait, then close with `gh_tasks_close.sh` first, so the note lands,
+before setting the field. The output says it in a warning, whether Auto-close
+is on or the script cannot tell, and in a line beginning "Setting Status can
+close" ahead of a refusal at 78, so a dry run that refuses still says it.
 
 **A move changes what is next**, so it is the user's call and not an
 improvement to make unasked. `gh_tasks_move.sh` takes `--top` or `--after N`,
@@ -170,11 +190,31 @@ and both tasks must be on the board. It is the one writer with no
 by being reordered. A declared visibility that disagrees with GitHub still
 refuses at 78.
 
-**A write into a public repository refuses with exit 78 unless `--public-ok` is
-passed.** An issue is exactly as public as the repository it lives in, so that
-flag is the one confirmation that something is about to become world-readable.
+**A write that would be world-readable refuses with exit 78 unless
+`--public-ok` is passed.** Anything written to an issue is exactly as public as
+the repository it lives in, and a board field's value is as public as the
+board. That flag is the one confirmation that something is about to become
+world-readable.
 Never pass it to clear the error: ask the user, because the refusal usually
 means the destination is wrong.
+
+A change to board fields alone is judged by the board instead.
+`gh_tasks_update.sh` with only `--field` or `--clear` writes nothing to the
+issue, and a field value is as visible as the board holding it. So a field
+change on a private board needs no `--public-ok`, even for an issue in a public
+repository, and a field change on a public board needs it, whatever the
+repository. Status can be the exception, below. Add a note or a parent to the
+same call, or a title or milestone that differs from the one the issue has, and
+the repository's rule applies again.
+
+One exception covers Status. GitHub's built-in "Auto-close issue" workflow, on
+by default for a new board, closes the issue when its Status reaches the
+board's done value. On a board where it is on, or where the script cannot tell,
+a Status change on an open issue counts as writing to the issue and follows the
+repository's rule. The output says the change can close the task, in a warning
+or ahead of a refusal. When the board closes it within the
+few seconds the script waits, a second warning says so and `state` reads
+`CLOSED`. A close that comes later goes unseen.
 
 Exit 78 also covers a declared visibility that disagrees with the real one —
 `~/.claude/gh-tasks.conf` says private where GitHub says public, or the reverse.
@@ -187,10 +227,15 @@ fields refuses rather than picking one. Report the names the board came back
 with — `--field "area=spec"` on a board whose field is `Area` is applied as
 `Area`, and the output says so.
 
-**A field the board derives from the issue cannot be set through the board** —
+**A field the board derives from the issue cannot be set through `--field`** —
 its title, labels, assignees or milestone. The refusal names where the value
-actually lives. `--label` on `gh_tasks_add.sh` sets repository labels while
-creating; changing them afterwards is not implemented.
+actually lives. The title and milestone have flags of their own on
+`gh_tasks_update.sh`: `--title`, and `--milestone`, which matches the
+repository's milestones the way a field value is matched and takes `none` to
+clear it. Two milestones whose titles differ only in case are refused rather
+than picked between, since GitHub allows both. Creating a milestone is not
+implemented. `--label` on `gh_tasks_add.sh` sets repository labels while
+creating; changing labels or assignees afterwards is not implemented.
 
 **Creating validates everything before it creates anything**, so a misspelled
 field value refuses while there is still no issue to delete. Fields are set
@@ -219,8 +264,10 @@ tell anyone where they are.
 
 ## Visibility
 
-**An item is exactly as public as the repository its issue lives in.** The
-board's own privacy hides the board, nothing more. A private board may hold
+**An issue is exactly as public as the repository it lives in, and a board
+field's value is as public as the board.** The board's own privacy hides the
+board and its field values, nothing more: the issue's title, body and comments
+stay as public as its repository. A private board may hold
 items from public repos, each governed by its own repo.
 
 Never tell the user a private board makes a public item private. If `warnings`
@@ -264,12 +311,17 @@ the session predates the install. Neither is a reason to edit a script.
 - Never answer "why did this change" from a capped comment read
 - Repeat `warnings` from any of these scripts to the user
 - Never pass `--public-ok` unless the user has said to write to a public
-  repository; a refusal at exit 78 is for them to answer, not for you to clear
+  repository or a public board; a refusal at exit 78 is for them to answer, not
+  for you to clear
 - Never rewrite a task's body; a correction is a note
+- Propose a new title with a note saying why, and wait; the timeline keeps the
+  old title but not the reason
 - Always repeat a partial write: the task exists and its fields are not what was
   asked for
 - Always propose a close and wait; it cannot be undone, and the reason is the
-  user's to give
+  user's to give. On a board with Auto-close on, setting Status to done is a
+  close: dry-run a Status change to what may be the done value first, and
+  treat "can close" in its output, a warning or a refusal, as a close
 - Never reorder a board unasked; board order is the user's working order
 - Say plainly what is not implemented — reopening, clearing a parent,
   multi-select fields, rewriting a body — rather than finding another way
