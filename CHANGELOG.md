@@ -32,23 +32,33 @@ This project follows [Keep a Changelog](https://keepachangelog.com/) loosely and
   closed milestone is set with a warning, and a repository that has a milestone
   named "none" has `--milestone none` refused as ambiguous. The milestone is
   settled before anything is written. (#80)
-- **A status change on a private board no longer asks for `--public-ok`.**
+- **A field change on a private board no longer asks for `--public-ok`.**
   `gh_tasks_update.sh` refused every write to an issue in a public repository,
   including a change to board fields alone, which writes nothing to the issue.
   A field value is as visible as the board that holds it, so a field-only change
   is now judged by the board: it needs `--public-ok` on a public board and not
   on a private one. A note, title, milestone or parent still follows the
-  repository.
-- **A Status change that closes the issue is no longer silent.** GitHub turns
-  on an "Auto-close issue" workflow for every new board, which closes an issue
-  when its Status reaches the board's done value, about a second after the
-  change. On a board where that workflow is on, a Status change now follows the
-  repository's `--public-ok` rule, warns that it can close the task, and reports
-  the close when it happens. The skill treats setting Status to done there as a
-  close: propose it, wait, and close with the note first.
-- **Names holding a backslash match themselves.** Field names, field values and
-  labels were compared after awk had read backslash escapes in them, so a value
-  such as `C:\temp` never matched its own spelling.
+  repository, and so does Status on a board that can close the issue, below.
+- **`gh_tasks_update.sh` no longer closes a task silently through Status.**
+  GitHub turns on an "Auto-close issue" workflow for every new board, which
+  closes an issue when its Status reaches the board's done value, about a
+  second after the change. On a board where that workflow is on, or where the
+  script cannot tell, a Status change on an open issue now follows the
+  repository's `--public-ok` rule and says why when it refuses. It warns that
+  it can close the task, and reports a close that comes within a few seconds.
+  The skill dry-runs a Status change to a finished value first and treats one
+  that can close as a close: propose it, wait, and close with the note first.
+  `gh_tasks_add.sh` setting Status on a new task is not covered yet (#88).
+- **A misspelled field value no longer leaves an update half done.**
+  `gh_tasks_update.sh` checked each field's value just before writing it, so a
+  bad value after a good one stopped with the first already written and nothing
+  saying so. Every field, value and parent is now checked before the first
+  write, and an interrupt reports what had already landed.
+- **Names holding a backslash, or shaped like a number, match themselves.**
+  Field names, field values and labels were compared after awk had read
+  backslash escapes in them, so a value such as `C:\temp` never matched its own
+  spelling. Names shaped like numbers were compared as numbers, so `1.1`
+  matched `1.10`.
 
 ## v1.6.2 — 2026-12-02
 

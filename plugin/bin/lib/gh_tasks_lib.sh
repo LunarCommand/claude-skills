@@ -613,9 +613,10 @@ gh_tasks_resolved() {
 gh_tasks_field_id() {
   local resolved="$1" want="$2" hit
   # ENVIRON, not -v: awk reads backslash escapes in a -v value, which would
-  # change a name holding a backslash before it was compared.
+  # change a name holding a backslash before it was compared. The "" keeps it
+  # text, since awk compares two number-like strings as numbers: 1.1 == 1.10.
   hit="$(printf '%s\n' "$resolved" | GH_TASKS_WANT="$want" awk -F'\t' '
-    BEGIN { want = ENVIRON["GH_TASKS_WANT"] }
+    BEGIN { want = ENVIRON["GH_TASKS_WANT"] "" }
     $1 == "FIELD" {
       name = $4; for (i = 5; i <= NF; i++) name = name "\t" $i
       if (name == want)                    { exact[++e] = $3 "\t" $2 "\t" name }
@@ -653,9 +654,10 @@ gh_tasks_field_list() {
 gh_tasks_option_id() {
   local resolved="$1" field="$2" want="$3" label="$4" hit
   # ENVIRON, not -v: awk reads backslash escapes in a -v value, which would
-  # change a name holding a backslash before it was compared.
+  # change a name holding a backslash before it was compared. The "" keeps it
+  # text, since awk compares two number-like strings as numbers: 1.1 == 1.10.
   hit="$(printf '%s\n' "$resolved" | GH_TASKS_WANT="$want" awk -F'\t' -v fid="$field" '
-    BEGIN { want = ENVIRON["GH_TASKS_WANT"] }
+    BEGIN { want = ENVIRON["GH_TASKS_WANT"] "" }
     $1 == "OPTION" && $2 == fid {
       name = $4; for (i = 5; i <= NF; i++) name = name "\t" $i
       if (name == want)                        { exact[++e] = $3 "\t" name }
@@ -695,9 +697,10 @@ gh_tasks_option_id() {
 gh_tasks_label_id() {
   local resolved="$1" want="$2" repo="$3" hit total read_n status=0
   # ENVIRON, not -v: awk reads backslash escapes in a -v value, which would
-  # change a name holding a backslash before it was compared.
+  # change a name holding a backslash before it was compared. The "" keeps it
+  # text, since awk compares two number-like strings as numbers: 1.1 == 1.10.
   hit="$(printf '%s\n' "$resolved" | GH_TASKS_WANT="$want" awk -F'\t' '
-    BEGIN { want = ENVIRON["GH_TASKS_WANT"] }
+    BEGIN { want = ENVIRON["GH_TASKS_WANT"] "" }
     $1 == "LABEL" {
       name = $3; for (i = 4; i <= NF; i++) name = name "\t" $i
       if (name == want)                        { exact = $2 "\t" name; exit }
@@ -728,10 +731,6 @@ gh_tasks_label_id() {
   printf '%s' "$hit"
 }
 
-# ProjectV2CustomFieldType -- GitHub's own enum of the field types a project
-# defines, which is exactly the set `updateProjectV2ItemFieldValue` accepts. Every
-# other dataType on a board is a view of the issue (its labels, its assignees,
-# its milestone, its title), writable only on the issue itself.
 # Read only when --milestone is given. The server filters on the title, ignoring
 # case and matching substrings, so every exact and case-folded candidate comes
 # back and gh_tasks_milestone_pick chooses among them. CURRENT carries the
@@ -767,9 +766,10 @@ gh_tasks_milestone_lookup() {
 gh_tasks_milestone_pick() {
   local lines="$1" want="$2" repo="$3" out kind
   # ENVIRON, not -v: awk reads backslash escapes in a -v value, which would
-  # change a name holding a backslash before it was compared.
+  # change a name holding a backslash before it was compared. The "" keeps it
+  # text, since awk compares two number-like strings as numbers: 1.1 == 1.10.
   out="$(printf '%s\n' "$lines" | GH_TASKS_WANT="$want" awk -F'\t' '
-    BEGIN { want = ENVIRON["GH_TASKS_WANT"] }
+    BEGIN { want = ENVIRON["GH_TASKS_WANT"] "" }
     $1 == "MILESTONESTOTAL" { total = $2 + 0 }
     $1 == "MILESTONE" {
       t = $4; for (i = 5; i <= NF; i++) t = t "\t" $i
@@ -802,6 +802,10 @@ gh_tasks_milestone_pick() {
   return 1
 }
 
+# ProjectV2CustomFieldType -- GitHub's own enum of the field types a project
+# defines, which is exactly the set `updateProjectV2ItemFieldValue` accepts. Every
+# other dataType on a board is a view of the issue (its labels, its assignees,
+# its milestone, its title), writable only on the issue itself.
 gh_tasks_field_writable() {
   case "$2" in
     (TEXT|NUMBER|DATE|SINGLE_SELECT|MULTI_SELECT|ITERATION) return 0 ;;
@@ -843,21 +847,22 @@ gh_tasks_visibility_guard() {
   fi
 }
 
-# Escapes a string for JSON output. Only the write path needs it: the readers
-# echo back nothing but what the API gave them, already serialised by gh's own
-# jq, while a write reports names and values that came from the command line.
-#
-# The control characters left after the named five have no JSON escape short of
-# \u, and none of them belongs in a field name or a task title, so they are
-# dropped rather than smuggled into output that then fails to parse.
 # Decides a write by what it would make readable. A board field's value is as
 # visible as the board, whatever the issue's repository; anything written to the
 # issue is as visible as the repository. $5 and $6 are 1 when the write touches
-# the issue or the board's fields, and $8 names the board in a refusal.
+# the issue or the board's fields, and $8 names the board in a refusal. $9, when
+# given, says why the write counts as one to the issue, and is printed ahead of
+# the repository's refusal.
 gh_tasks_write_guard() {
   local declared="$1" vis="$2" repo="$3" board_public="$4"
-  local issue_write="$5" field_write="$6" ok="$7" board="$8" repo_ok=1
+  local issue_write="$5" field_write="$6" ok="$7" board="$8" cause="${9:-}" repo_ok=1
   [[ "$issue_write" == 1 ]] && repo_ok="$ok"
+  # A private declaration over a public repository refuses for that reason
+  # instead, so the cause would explain the wrong refusal.
+  if [[ -n "$cause" && "$issue_write" == 1 && "$vis" == PUBLIC && "$ok" != 1 \
+        && "$declared" != private ]]; then
+    echo "$cause" >&2
+  fi
   gh_tasks_visibility_guard "$declared" "$vis" "$repo" "$repo_ok"
   if [[ "$field_write" == 1 && "$board_public" == true && "$ok" != 1 ]]; then
     echo "Refusing to write: $board is PUBLIC, so its field values are world-readable." >&2
@@ -869,9 +874,9 @@ gh_tasks_write_guard() {
 # Prints true when board $2 under $1 has GitHub's built-in "Auto-close issue"
 # workflow on, which closes an issue when its Status reaches the done value the
 # board names. The API says whether the workflow is on but not which value
-# triggers it, and an answer it cannot give prints unknown.
+# triggers it.
 gh_tasks_board_autocloses() {
-  local out status=0
+  local out=""
   out="$(gh_tasks_api -f login="$1" -F num="$2" \
     -f query='query($login: String!, $num: Int!) {
       repositoryOwner(login: $login) {
@@ -879,26 +884,44 @@ gh_tasks_board_autocloses() {
           projectV2(number: $num) { workflows(first: 50) { nodes { name enabled } } }
         }
       }
-    }' --jq '.data.repositoryOwner.projectV2.workflows.nodes // null
-      | if . == null then "unknown"
-        else (any(.[]; (.name | ascii_downcase) == "auto-close issue" and .enabled) | tostring)
-        end' 2>/dev/null)" || status=$?
-  [[ "$status" -eq 0 && -n "$out" ]] || out=unknown
-  printf '%s' "$out"
+    }' --jq '(.data.repositoryOwner.projectV2.workflows.nodes // [])[]
+      | "WORKFLOW\t\(.enabled)\t\(.name)"' 2>/dev/null)" || out=""
+  gh_tasks_autoclose_pick "$out"
+}
+
+# Decides from the WORKFLOW lines in $1: true when an Auto-close workflow is
+# listed and on, false only when one is listed and off, and unknown otherwise.
+# A missing entry can be a failed read, a list cut short, or a token shown no
+# workflows, so it never counts as off.
+gh_tasks_autoclose_pick() {
+  printf '%s\n' "$1" | awk -F'\t' '
+    $1 == "WORKFLOW" {
+      name = $3; for (i = 4; i <= NF; i++) name = name "\t" $i
+      if (tolower(name) == "auto-close issue") { seen = 1; if ($2 == "true") on = 1 }
+    }
+    END { print (on ? "true" : (seen ? "false" : "unknown")) }'
 }
 
 # Prints 1 when a write counts as writing to the issue: $1 is 1 for a write
-# that does so directly, $2 is 1 when it sets the Status field, and $3 is what
-# gh_tasks_board_autocloses said. Setting Status on a board that may close the
-# issue counts, since a close is as public as the issue.
+# that does so directly, $2 is 1 when it sets the Status field, $3 is what
+# gh_tasks_board_autocloses said, and $4 is the issue's state. Setting Status on
+# a board that may close an open issue counts, since a close is as public as the
+# issue.
 gh_tasks_issue_write() {
-  if [[ "$1" == 1 ]] || { [[ "$2" == 1 && "$3" != false ]]; }; then
+  if [[ "$1" == 1 ]] || { [[ "$2" == 1 && "$3" != false && "$4" == OPEN ]]; }; then
     echo 1
   else
     echo 0
   fi
 }
 
+# Escapes a string for JSON output. Only the write path needs it: the readers
+# echo back nothing but what the API gave them, already serialised by gh's own
+# jq, while a write reports names and values that came from the command line.
+#
+# The control characters left after the named five have no JSON escape short of
+# \u, and none of them belongs in a field name or a task title, so they are
+# dropped rather than smuggled into output that then fails to parse.
 gh_tasks_json_string() {
   local s="$1"
   s="${s//\\/\\\\}"

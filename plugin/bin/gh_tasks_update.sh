@@ -44,15 +44,17 @@ A field the board derives from the issue is not stored on the board, so
 --field refuses it. The title and milestone have flags of their own; labels and
 assignees are not written yet, and neither are multi-select fields.
 
-Every name is checked before anything is written. The writes then go in this
-order: board fields, parent, title, milestone, and the note last, so a note
-explaining a rename posts only once the rename has landed.
+Every field, value, milestone and parent is checked before anything is
+written. The writes then go in this order: board fields, parent, title,
+milestone, and the note last, so a note explaining a rename posts only once the
+rename has landed.
 
 A change to board fields alone needs --public-ok only when the board is
 public. A field value lives on the board, so a private board keeps it private
-even when the issue's repository is public. The exception is Status on a board
-whose Auto-close workflow is on: that change can close the issue, so it follows
-the repository's rule, and the output says when the board closed it.
+even when the issue's repository is public. The exception is Status on an open
+issue, when the board's Auto-close workflow is on or cannot be read: that change
+can close the issue, so it follows the repository's rule. The output says when
+the board closed the issue within the few seconds the script waits.
 
 The body is never rewritten. A task's body says what is true now and its
 comments are its history, so a correction is a comment.
@@ -78,8 +80,9 @@ else
 fi
 gh_tasks_preflight
 trap 'gh_tasks_cleanup' EXIT
-trap 'gh_tasks_cleanup; exit 130' INT
-trap 'gh_tasks_cleanup; exit 143' TERM
+# An interrupt after a write reports what landed, as a failed write does.
+trap 'declare -F report_partial >/dev/null && report_partial; gh_tasks_cleanup; exit 130' INT
+trap 'declare -F report_partial >/dev/null && report_partial; gh_tasks_cleanup; exit 143' TERM
 
 ISSUE=""
 REPO=""
@@ -235,19 +238,55 @@ DIRECT=0
 [[ -n "$NOTE" || -n "$PARENT" || "$HAVE_TITLE" -eq 1 || "$HAVE_MS" -eq 1 ]] && DIRECT=1
 FIELD_WRITE=0
 [[ ${#SETS[@]} -gt 0 || ${#CLEARS[@]} -gt 0 ]] && FIELD_WRITE=1
-# Names are resolved here only to learn whether Status is among them; an unknown
-# name refuses now, before anything is written, as it would below.
+
+# Every field and value is resolved here, so a misspelled one refuses while
+# nothing has changed. The write loops below only send what this settled.
 STATUS_SET=0
+SET_FID=()
+SET_KIND=()
+SET_CANON=()
+SET_VID=()
+SET_SHOWN=()
+SET_STATUS=()
 for spec in ${SETS[@]+"${SETS[@]}"}; do
   FOUND="$(gh_tasks_field_id "$RESOLVED" "${spec%%=*}")" || exit $?
-  IFS=$'\t' read -r _ _ CANON <<<"$FOUND"
-  [[ "$(printf '%s' "$CANON" | tr '[:upper:]' '[:lower:]')" == status ]] && STATUS_SET=1
+  IFS=$'\t' read -r FID KIND CANON <<<"$FOUND"
+  gh_tasks_field_writable "$CANON" "$KIND"
+  gh_tasks_field_value "$RESOLVED" "$FID" "$KIND" "$CANON" "${spec#*=}"
+  IS_STATUS=0
+  if [[ "$(printf '%s' "$CANON" | tr '[:upper:]' '[:lower:]')" == status ]]; then
+    IS_STATUS=1
+    STATUS_SET=1
+  fi
+  SET_FID+=("$FID")
+  SET_KIND+=("$KIND")
+  SET_CANON+=("$CANON")
+  SET_VID+=("$GH_TASKS_VALUE_ID")
+  SET_SHOWN+=("$GH_TASKS_VALUE_SHOWN")
+  SET_STATUS+=("$IS_STATUS")
 done
+CLR_FID=()
+CLR_CANON=()
+for name in ${CLEARS[@]+"${CLEARS[@]}"}; do
+  FOUND="$(gh_tasks_field_id "$RESOLVED" "$name")" || exit $?
+  IFS=$'\t' read -r FID KIND CANON <<<"$FOUND"
+  gh_tasks_field_writable "$CANON" "$KIND"
+  CLR_FID+=("$FID")
+  CLR_CANON+=("$CANON")
+done
+
 AUTOCLOSE=false
-[[ "$STATUS_SET" -eq 1 ]] && AUTOCLOSE="$(gh_tasks_board_autocloses "$LOGIN" "$NUMBER")"
-ISSUE_WRITE="$(gh_tasks_issue_write "$DIRECT" "$STATUS_SET" "$AUTOCLOSE")"
+[[ "$STATUS_SET" -eq 1 && "$STATE" == OPEN ]] && AUTOCLOSE="$(gh_tasks_board_autocloses "$LOGIN" "$NUMBER")"
+ISSUE_WRITE="$(gh_tasks_issue_write "$DIRECT" "$STATUS_SET" "$AUTOCLOSE" "$STATE")"
+CAUSE=""
+if [[ "$DIRECT" -eq 0 && "$ISSUE_WRITE" -eq 1 ]]; then
+  case "$AUTOCLOSE" in
+    (true) CAUSE="Setting Status counts as writing to #$ISSUE: board $NUMBER's Auto-close workflow is on, and closes the issue when Status reaches the done value." ;;
+    (*)    CAUSE="Setting Status counts as writing to #$ISSUE: board $NUMBER's workflows did not say whether Auto-close is on, and if it is, it closes the issue when Status reaches the done value." ;;
+  esac
+fi
 gh_tasks_write_guard "$DECLARED" "$VIS" "$REPO" "$B_PUBLIC" \
-  "$ISSUE_WRITE" "$FIELD_WRITE" "$PUBLIC_OK" "board $NUMBER under $LOGIN"
+  "$ISSUE_WRITE" "$FIELD_WRITE" "$PUBLIC_OK" "board $NUMBER under $LOGIN" "$CAUSE"
 
 WARNINGS=""
 add_warning() {
@@ -255,11 +294,15 @@ add_warning() {
   WARNINGS="$WARNINGS$(gh_tasks_json_string "$1")"
 }
 
-[[ "$STATE" == "CLOSED" ]] && add_warning "issue #$ISSUE is closed; the change was applied to a closed task"
+if [[ "$STATE" == "CLOSED" && "$DRY" -eq 1 ]]; then
+  add_warning "issue #$ISSUE is closed; the change would be applied to a closed task"
+elif [[ "$STATE" == "CLOSED" ]]; then
+  add_warning "issue #$ISSUE is closed; the change was applied to a closed task"
+fi
 if [[ "$STATUS_SET" -eq 1 && "$STATE" == OPEN ]]; then
   case "$AUTOCLOSE" in
     (true)    add_warning "board $NUMBER closes an issue when its Status reaches the done value (GitHub's Auto-close workflow), so this change can close #$ISSUE" ;;
-    (unknown) add_warning "could not read board $NUMBER's workflows, so this Status change was treated as one that can close #$ISSUE" ;;
+    (unknown) add_warning "could not tell whether board $NUMBER's Auto-close workflow is on, so this Status change was treated as one that can close #$ISSUE" ;;
   esac
 fi
 [[ "$VIS" == "INTERNAL" ]] && add_warning "$REPO is INTERNAL, so this task is visible to everyone in the enterprise"
@@ -337,9 +380,34 @@ if [[ "$HAVE_MS" -eq 1 ]]; then
   fi
 fi
 
+# The parent is looked up before the first write, so a missing one refuses
+# while nothing has changed.
+PARENT_ID=""
+if [[ -n "$PARENT" ]]; then
+  PSTATUS=0
+  PARENT_ID="$(gh_tasks_api -f owner="${REPO%%/*}" -f name="${REPO#*/}" -F num="$PARENT" \
+    -f query='query($owner: String!, $name: String!, $num: Int!) {
+      repository(owner: $owner, name: $name) { issue(number: $num) { id } }
+    }' --jq '.data.repository.issue.id // ""')" || PSTATUS=$?
+  # gh has already named the number it could not resolve; this says which
+  # lookup wanted it.
+  if [[ "$PSTATUS" -eq 44 ]]; then
+    echo "  $REPO has no issue #$PARENT to make the parent." >&2
+    exit 44
+  fi
+  if [[ "$PSTATUS" -ne 0 ]]; then
+    exit "$PSTATUS"
+  fi
+  if [[ -z "$PARENT_ID" ]]; then
+    echo "Error: $REPO has no issue #$PARENT to make the parent." >&2
+    exit 44
+  fi
+fi
+
 # A write that stops half way has still changed the queue, so what landed is
 # reported before the failure rather than left for the user to discover.
 APPLIED=""
+STATUS_SENT=0
 record() {
   [[ -n "$APPLIED" ]] && APPLIED="$APPLIED,"
   APPLIED="$APPLIED$1"
@@ -351,6 +419,9 @@ report_partial() {
   [[ -n "$APPLIED" ]] || return 0
   echo "Stopped part way. What was already applied to #$ISSUE:" >&2
   printf '      %s\n' "$APPLIED" >&2
+  if [[ "$STATUS_SENT" -eq 1 && "$AUTOCLOSE" != false ]]; then
+    echo "  Status was set, so board $NUMBER's Auto-close workflow may still close #$ISSUE." >&2
+  fi
 }
 MUT_OUT=""
 mutate() {
@@ -362,18 +433,9 @@ mutate() {
   fi
 }
 
-set_field() {
-  local fid="$1" kind="$2" name="$3" raw="$4"
-  gh_tasks_field_value "$RESOLVED" "$fid" "$kind" "$name" "$raw"
-  if [[ "$DRY" -eq 0 ]]; then
-    mutate_field "$fid" "$kind" "$name"
-  fi
-  record "{\"field\": $(gh_tasks_json_string "$name"), \"value\": $(gh_tasks_json_string "$GH_TASKS_VALUE_SHOWN")}"
-}
-
 mutate_field() {
-  local fid="$1" kind="$2" name="$3" status=0
-  MUT_OUT="$(gh_tasks_field_write "$PROJECT_ID" "$ITEM_ID" "$fid" "$kind" "$GH_TASKS_VALUE_ID")" || status=$?
+  local fid="$1" kind="$2" name="$3" value="$4" status=0
+  MUT_OUT="$(gh_tasks_field_write "$PROJECT_ID" "$ITEM_ID" "$fid" "$kind" "$value")" || status=$?
   if [[ "$status" -ne 0 ]]; then
     report_partial
     exit "$status"
@@ -381,54 +443,31 @@ mutate_field() {
   [[ -n "$MUT_OUT" ]] || { echo "Error: setting '$name' returned no item." >&2; report_partial; exit 1; }
 }
 
-for spec in ${SETS[@]+"${SETS[@]}"}; do
-  NAME="${spec%%=*}"
-  VALUE="${spec#*=}"
-  FOUND="$(gh_tasks_field_id "$RESOLVED" "$NAME")" || exit $?
-  IFS=$'\t' read -r FID KIND CANON <<<"$FOUND"
-  gh_tasks_field_writable "$CANON" "$KIND"
-  set_field "$FID" "$KIND" "$CANON" "$VALUE"
+i=0
+while [[ "$i" -lt ${#SET_FID[@]} ]]; do
+  if [[ "$DRY" -eq 0 ]]; then
+    mutate_field "${SET_FID[$i]}" "${SET_KIND[$i]}" "${SET_CANON[$i]}" "${SET_VID[$i]}"
+    if [[ "${SET_STATUS[$i]}" -eq 1 ]]; then STATUS_SENT=1; fi
+  fi
+  record "{\"field\": $(gh_tasks_json_string "${SET_CANON[$i]}"), \"value\": $(gh_tasks_json_string "${SET_SHOWN[$i]}")}"
+  i=$((i + 1))
 done
 
-for name in ${CLEARS[@]+"${CLEARS[@]}"}; do
-  FOUND="$(gh_tasks_field_id "$RESOLVED" "$name")" || exit $?
-  IFS=$'\t' read -r FID KIND CANON <<<"$FOUND"
-  gh_tasks_field_writable "$CANON" "$KIND"
-  if [[ "$DRY" -eq 1 ]]; then
-    record "{\"field\": $(gh_tasks_json_string "$CANON"), \"value\": null}"
-    continue
+i=0
+while [[ "$i" -lt ${#CLR_FID[@]} ]]; do
+  if [[ "$DRY" -eq 0 ]]; then
+    mutate -f p="$PROJECT_ID" -f i="$ITEM_ID" -f f="${CLR_FID[$i]}" \
+      -f query='mutation($p: ID!, $i: ID!, $f: ID!) {
+        clearProjectV2ItemFieldValue(input: {projectId: $p, itemId: $i, fieldId: $f}) {
+          projectV2Item { id }
+        }
+      }' --jq '.data.clearProjectV2ItemFieldValue.projectV2Item.id'
   fi
-  mutate -f p="$PROJECT_ID" -f i="$ITEM_ID" -f f="$FID" \
-    -f query='mutation($p: ID!, $i: ID!, $f: ID!) {
-      clearProjectV2ItemFieldValue(input: {projectId: $p, itemId: $i, fieldId: $f}) {
-        projectV2Item { id }
-      }
-    }' --jq '.data.clearProjectV2ItemFieldValue.projectV2Item.id'
-  record "{\"field\": $(gh_tasks_json_string "$CANON"), \"value\": null}"
+  record "{\"field\": $(gh_tasks_json_string "${CLR_CANON[$i]}"), \"value\": null}"
+  i=$((i + 1))
 done
 
 if [[ -n "$PARENT" ]]; then
-  PSTATUS=0
-  PARENT_ID="$(gh_tasks_api -f owner="${REPO%%/*}" -f name="${REPO#*/}" -F num="$PARENT" \
-    -f query='query($owner: String!, $name: String!, $num: Int!) {
-      repository(owner: $owner, name: $name) { issue(number: $num) { id } }
-    }' --jq '.data.repository.issue.id // ""')" || PSTATUS=$?
-  # gh has already named the number it could not resolve; this says which
-  # lookup wanted it.
-  if [[ "$PSTATUS" -eq 44 ]]; then
-    echo "  $REPO has no issue #$PARENT to make the parent." >&2
-    report_partial
-    exit 44
-  fi
-  if [[ "$PSTATUS" -ne 0 ]]; then
-    report_partial
-    exit "$PSTATUS"
-  fi
-  if [[ -z "$PARENT_ID" ]]; then
-    echo "Error: $REPO has no issue #$PARENT to make the parent." >&2
-    report_partial
-    exit 44
-  fi
   if [[ "$DRY" -eq 1 ]]; then
     record "{\"parent\": $PARENT}"
   else
@@ -456,6 +495,7 @@ if [[ "$HAVE_TITLE" -eq 1 && "$TITLE_SKIP" -eq 0 ]]; then
     TITLE_TO="$MUT_OUT"
   fi
   record "{\"title\": {\"from\": ${I_TITLE:-null}, \"to\": $(gh_tasks_json_string "$TITLE_TO")}}"
+  [[ "$DRY" -eq 1 ]] || I_TITLE="$(gh_tasks_json_string "$TITLE_TO")"
 fi
 
 if [[ "$HAVE_MS" -eq 1 && "$MS_SKIP" -eq 0 ]]; then
@@ -508,7 +548,11 @@ if [[ "$DRY" -eq 0 && "$STATUS_SET" -eq 1 && "$AUTOCLOSE" != false && "$STATE" =
   done
   if [[ "$NOW" == CLOSED ]]; then
     STATE=CLOSED
-    add_warning "the board closed #$ISSUE in answer to the Status change; it is now CLOSED, with no note saying why"
+    if [[ -n "$NOTE" ]]; then
+      add_warning "#$ISSUE is now CLOSED, most likely by board $NUMBER's Auto-close workflow answering the Status change"
+    else
+      add_warning "#$ISSUE is now CLOSED, most likely by board $NUMBER's Auto-close workflow answering the Status change; no note says why"
+    fi
   elif [[ -z "$NOW" ]]; then
     add_warning "could not read #$ISSUE's state after the change, so whether the board closed it is unknown"
   fi

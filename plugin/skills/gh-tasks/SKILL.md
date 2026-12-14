@@ -144,7 +144,8 @@ existing task: propose it with a `--note` saying why it changed, and wait. The
 issue's timeline keeps the old title, but not the reason. A field change the
 user asked for in so many words needs no second confirmation — the instruction
 is the approval, and gating every status flip makes the tool tedious enough to
-abandon. A milestone the user named is that kind of change.
+abandon. A milestone the user named is that kind of change. The exception is a
+Status change that can close the task, below.
 
 **The body is never rewritten.** A task's body says what is true now and its
 comments are its history, so a correction, a reversal or a change of mind is
@@ -162,14 +163,18 @@ hand. The reason is `completed`, `not-planned` or `duplicate`, and a duplicate
 has to name what it duplicates with `--duplicate-of N`. An already-closed task
 is refused rather than closed again.
 
-Closing changes nothing on the board. A board that tracks state in a field as
-well wants that field set with `gh_tasks_update.sh`, which the close does not
-guess at.
+Closing writes nothing to the board itself. GitHub's "Item closed" workflow,
+on by default, sets Status when an issue closes. On a board without it, a field
+that tracks state wants setting with `gh_tasks_update.sh`, which the close does
+not guess at.
 
 **On a board with Auto-close on, setting Status to done is a close too.** It
-closes the issue with no note and no reason given. So propose it like a close
-and wait, and close with `gh_tasks_close.sh` first, so the note lands, before
-setting the field.
+closes the issue with no note and no reason given, and nothing says in advance
+which value does it. So before setting Status to a value that reads as
+finished, run the change with `--dry-run`. If the output warns that it can
+close the task, treat it as a close even when the user asked for the field
+change in so many words: propose it and wait, then close with
+`gh_tasks_close.sh` first, so the note lands, before setting the field.
 
 **A move changes what is next**, so it is the user's call and not an
 improvement to make unasked. `gh_tasks_move.sh` takes `--top` or `--after N`,
@@ -178,9 +183,11 @@ and both tasks must be on the board. It is the one writer with no
 by being reordered. A declared visibility that disagrees with GitHub still
 refuses at 78.
 
-**A write into a public repository refuses with exit 78 unless `--public-ok` is
-passed.** An issue is exactly as public as the repository it lives in, so that
-flag is the one confirmation that something is about to become world-readable.
+**A write that would be world-readable refuses with exit 78 unless
+`--public-ok` is passed.** Anything written to an issue is exactly as public as
+the repository it lives in, and a board field's value is as public as the
+board. That flag is the one confirmation that something is about to become
+world-readable.
 Never pass it to clear the error: ask the user, because the refusal usually
 means the destination is wrong.
 
@@ -195,9 +202,11 @@ the repository's rule applies again.
 One exception covers Status. GitHub's built-in "Auto-close issue" workflow, on
 by default for a new board, closes the issue when its Status reaches the
 board's done value. On a board where it is on, or where the script cannot tell,
-a Status change counts as writing to the issue and follows the repository's
-rule. The output warns that the change can close the task, and when the board
-does close it, a second warning says so and `state` reads `CLOSED`.
+a Status change on an open issue counts as writing to the issue and follows the
+repository's rule, and a refusal says which of the two caused it. The output
+warns that the change can close the task. When the board closes it within the
+few seconds the script waits, a second warning says so and `state` reads
+`CLOSED`. A close that comes later goes unseen.
 
 Exit 78 also covers a declared visibility that disagrees with the real one —
 `~/.claude/gh-tasks.conf` says private where GitHub says public, or the reverse.
@@ -248,7 +257,8 @@ tell anyone where they are.
 ## Visibility
 
 **An item is exactly as public as the repository its issue lives in.** The
-board's own privacy hides the board, nothing more. A private board may hold
+board's own privacy hides the board and its field values, nothing more: the
+issue's title, body and comments stay as public as its repository. A private board may hold
 items from public repos, each governed by its own repo.
 
 Never tell the user a private board makes a public item private. If `warnings`
@@ -292,7 +302,8 @@ the session predates the install. Neither is a reason to edit a script.
 - Never answer "why did this change" from a capped comment read
 - Repeat `warnings` from any of these scripts to the user
 - Never pass `--public-ok` unless the user has said to write to a public
-  repository; a refusal at exit 78 is for them to answer, not for you to clear
+  repository or a public board; a refusal at exit 78 is for them to answer, not
+  for you to clear
 - Never rewrite a task's body; a correction is a note
 - Propose a new title with a note saying why, and wait; the timeline keeps the
   old title but not the reason
@@ -300,7 +311,8 @@ the session predates the install. Neither is a reason to edit a script.
   asked for
 - Always propose a close and wait; it cannot be undone, and the reason is the
   user's to give. On a board with Auto-close on, setting Status to done is a
-  close
+  close: dry-run a Status change to a finished value first, and treat a "can
+  close" warning as a close
 - Never reorder a board unasked; board order is the user's working order
 - Say plainly what is not implemented — reopening, clearing a parent,
   multi-select fields, rewriting a body — rather than finding another way

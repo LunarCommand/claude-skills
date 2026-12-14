@@ -286,8 +286,9 @@ A write into a public repository refuses unless you pass `--public-ok`, since an
 issue is exactly as public as the repository holding it. Board metadata is
 judged by the board instead. A move has no such flag, since reordering
 publishes nothing. A change to board fields alone needs it only when the board
-itself is public, or when it sets Status on a board whose Auto-close workflow
-can close the issue. All four writers take `--dry-run`, which resolves every
+itself is public, or when it sets Status on an open issue and the board's
+Auto-close workflow is on or cannot be read, since that workflow closes the
+issue. All four writers take `--dry-run`, which resolves every
 name and value and prints what it would send without sending it.
 
 Closing posts its note before it closes, so the reason is in the task's history
@@ -296,7 +297,7 @@ close feel cheap, and it is the one write here that cannot be taken back.
 
 Two things are worth knowing before you point it at a board. An issue is exactly
 as public as the repository it lives in, whatever the board's own privacy says —
-a private board hides the board, not its items. And the order items appear in is
+a private board hides the board and its field values, not its items. And the order items appear in is
 the board's own manual position, the one you set by dragging; it is not a field,
 so a view with a sort applied stops showing it.
 

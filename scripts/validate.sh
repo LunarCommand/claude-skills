@@ -1097,8 +1097,11 @@ ms_got="$(
   pick "$L" "shipped"; pick "$L" "Nope"; pick "$L" 'a\b'
   L=$'MILESTONESTOTAL\t150\nMILESTONE\tM9\tOPEN\tAlpha'
   pick "$L" "alpha"; pick "$L" "Alpha"
+  # awk compares two number-shaped strings as numbers, so 1.1 would equal 1.10.
+  L=$'MILESTONESTOTAL\t1\nMILESTONE\tM5\tOPEN\t1.10'
+  pick "$L" "1.1"; pick "$L" "1.10"
 )"
-ms_want=$'0 M1\n0 M2\n1 \n0 M3\n2 \n0 M4\n1 \n0 M9'
+ms_want=$'0 M1\n0 M2\n1 \n0 M3\n2 \n0 M4\n1 \n0 M9\n2 \n0 M5'
 if [[ "$ms_got" == "$ms_want" ]]; then
   pass "milestones  exact before case-folded; a tie, an unread page and no match refuse"
 else
@@ -1129,21 +1132,66 @@ else
   echo "        expected: 0 78 0 78 0 78 0"
 fi
 
+# When a Status change counts as an issue write only because of Auto-close, the
+# refusal has to say so, or it reads as a plain repository refusal. The cause is
+# printed only ahead of that refusal: not when --public-ok lets the write
+# through, not for a private repository, and not when a private declaration
+# refuses for its own reason.
+cause_got="$(
+  # shellcheck source=../plugin/bin/lib/gh_tasks_lib.sh
+  . plugin/bin/lib/gh_tasks_lib.sh
+  c() {
+    local e
+    e="$( ( gh_tasks_write_guard "$@" "board 1 under o" "WHY" ) 2>&1 >/dev/null )"
+    case "$e" in (WHY*) printf 'y' ;; (*) printf 'n' ;; esac
+  }
+  c unspecified PUBLIC  o/r false 1 1 0   # refused on the repository
+  c unspecified PUBLIC  o/r false 1 1 1   # let through by --public-ok
+  c unspecified PRIVATE o/r false 1 1 0   # private repository
+  c private     PUBLIC  o/r false 1 1 0   # refused for the declaration
+)"
+if [[ "$cause_got" == "ynnn" ]]; then
+  pass "refusal cause  a refusal caused by Auto-close says so, and only then"
+else
+  fail "refusal cause  gh_tasks_write_guard printed its cause wrongly: got '$cause_got', want 'ynnn'"
+fi
+
 # A board's Auto-close workflow turns a Status change into a close, which is as
 # public as the issue, so that change must count as writing to the issue. An
 # answer the workflow lookup could not give counts the same way.
 iw_got="$(
   # shellcheck source=../plugin/bin/lib/gh_tasks_lib.sh
   . plugin/bin/lib/gh_tasks_lib.sh
-  #               direct status autoclose
-  gh_tasks_issue_write 1 0 false; gh_tasks_issue_write 0 1 false
-  gh_tasks_issue_write 0 1 true;  gh_tasks_issue_write 0 1 unknown
-  gh_tasks_issue_write 0 0 true
+  #               direct status autoclose state
+  gh_tasks_issue_write 1 0 false OPEN;  gh_tasks_issue_write 0 1 false OPEN
+  gh_tasks_issue_write 0 1 true OPEN;   gh_tasks_issue_write 0 1 unknown OPEN
+  gh_tasks_issue_write 0 0 true OPEN
+  # A closed issue cannot be closed again, so its Status is board data alone.
+  gh_tasks_issue_write 0 1 true CLOSED; gh_tasks_issue_write 1 0 false CLOSED
 )"
-if [[ "$(printf '%s' "$iw_got" | tr -d '\n')" == "10110" ]]; then
-  pass "auto-close   a Status change on a board that may close counts as an issue write"
+if [[ "$(printf '%s' "$iw_got" | tr -d '\n')" == "1011001" ]]; then
+  pass "auto-close   a Status change on an open issue, on a board that may close it, counts as an issue write"
 else
-  fail "auto-close   gh_tasks_issue_write decided wrongly: $(printf '%s' "$iw_got" | tr '\n' ' ')(want 1 0 1 1 0)"
+  fail "auto-close   gh_tasks_issue_write decided wrongly: $(printf '%s' "$iw_got" | tr '\n' ' ')(want 1 0 1 1 0 0 1)"
+fi
+
+# Reading the workflows must fail closed. An empty list, a list without the
+# Auto-close entry, and a failed read all leave whether it is on unknown, which
+# the guard treats as on; only an entry that is listed and off reads as false.
+ap_got="$(
+  # shellcheck source=../plugin/bin/lib/gh_tasks_lib.sh
+  . plugin/bin/lib/gh_tasks_lib.sh
+  W=$'WORKFLOW\ttrue\tItem closed'
+  gh_tasks_autoclose_pick ""
+  gh_tasks_autoclose_pick "$W"
+  gh_tasks_autoclose_pick "$W"$'\nWORKFLOW\tfalse\tAuto-close issue'
+  gh_tasks_autoclose_pick "$W"$'\nWORKFLOW\ttrue\tAuto-close issue'
+  gh_tasks_autoclose_pick $'WORKFLOW\ttrue\tAuto-close issue (copy)'
+)"
+if [[ "$(printf '%s' "$ap_got" | tr '\n' ' ')" == "unknown unknown false true unknown" ]]; then
+  pass "workflows    only a listed, switched-off Auto-close reads as off"
+else
+  fail "workflows    gh_tasks_autoclose_pick decided wrongly: '$(printf '%s' "$ap_got" | tr '\n' ' ')' (want 'unknown unknown false true unknown')"
 fi
 
 # A name holding a backslash must match itself. awk reads escapes in a -v value,
@@ -1151,15 +1199,18 @@ fi
 bs_got="$(
   # shellcheck source=../plugin/bin/lib/gh_tasks_lib.sh
   . plugin/bin/lib/gh_tasks_lib.sh
-  R=$'FIELD\tTEXT\tF1\tdir\\name\nOPTION\tF1\tO1\tC:\\temp\nLABEL\tL1\tneeds\\triage'
+  R=$'FIELD\tTEXT\tF1\tdir\\name\nFIELD\tTEXT\tF2\t1.10\nOPTION\tF1\tO1\tC:\\temp\nLABEL\tL1\tneeds\\triage'
   printf '%s|' "$(gh_tasks_field_id "$R" 'dir\name' 2>/dev/null | cut -f1)"
   printf '%s|' "$(gh_tasks_option_id "$R" F1 'C:\temp' Field 2>/dev/null | cut -f1)"
-  printf '%s' "$(gh_tasks_label_id "$R" 'needs\triage' o/r 2>/dev/null | cut -f1)"
+  printf '%s|' "$(gh_tasks_label_id "$R" 'needs\triage' o/r 2>/dev/null | cut -f1)"
+  # awk compares two number-shaped strings as numbers, so 1.1 would equal 1.10.
+  printf '%s|' "$(gh_tasks_field_id "$R" '1.1' 2>/dev/null | cut -f1)"
+  printf '%s' "$(gh_tasks_field_id "$R" '1.10' 2>/dev/null | cut -f1)"
 )"
-if [[ "$bs_got" == "F1|O1|L1" ]]; then
-  pass "backslash   field, option and label names holding a backslash match themselves"
+if [[ "$bs_got" == "F1|O1|L1||F2" ]]; then
+  pass "backslash   names holding a backslash, or shaped like a number, match only themselves"
 else
-  fail "backslash   a matcher altered a name holding a backslash: got '$bs_got', want 'F1|O1|L1'"
+  fail "backslash   a matcher altered a name before comparing it: got '$bs_got', want 'F1|O1|L1||F2'"
 fi
 
 # The central invariant of the plugin layout: a SKILL.md must name its scripts
