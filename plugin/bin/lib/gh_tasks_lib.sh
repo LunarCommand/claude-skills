@@ -851,16 +851,21 @@ gh_tasks_visibility_guard() {
 # visible as the board, whatever the issue's repository; anything written to the
 # issue is as visible as the repository. $5 and $6 are 1 when the write touches
 # the issue or the board's fields, and $8 names the board in a refusal. $9, when
-# given, says why the write counts as one to the issue, and is printed ahead of
-# the repository's refusal.
+# given, is printed ahead of either visibility refusal: it says the write can
+# close the issue, which a refusal would otherwise hide.
 gh_tasks_write_guard() {
   local declared="$1" vis="$2" repo="$3" board_public="$4"
-  local issue_write="$5" field_write="$6" ok="$7" board="$8" cause="${9:-}" repo_ok=1
+  local issue_write="$5" field_write="$6" ok="$7" board="$8" cause="${9:-}" repo_ok=1 mismatch=0
   [[ "$issue_write" == 1 ]] && repo_ok="$ok"
-  # A private declaration over a public repository refuses for that reason
-  # instead, so the cause would explain the wrong refusal.
-  if [[ -n "$cause" && "$issue_write" == 1 && "$vis" == PUBLIC && "$ok" != 1 \
-        && "$declared" != private ]]; then
+  # A declaration that disagrees with GitHub refuses for that reason first, and
+  # the line would sit over the wrong refusal.
+  case "$declared" in
+    (private|public)
+      [[ "$vis" == "$(printf '%s' "$declared" | tr '[:lower:]' '[:upper:]')" ]] || mismatch=1 ;;
+  esac
+  if [[ -n "$cause" && "$mismatch" -eq 0 && "$ok" != 1 ]] \
+     && { [[ "$issue_write" == 1 && "$vis" == PUBLIC ]] \
+          || [[ "$field_write" == 1 && "$board_public" == true ]]; }; then
     echo "$cause" >&2
   fi
   gh_tasks_visibility_guard "$declared" "$vis" "$repo" "$repo_ok"
@@ -873,10 +878,10 @@ gh_tasks_write_guard() {
 
 # Prints true when board $2 under $1 has GitHub's built-in "Auto-close issue"
 # workflow on, which closes an issue when its Status reaches the done value the
-# board names. The API says whether the workflow is on but not which value
-# triggers it.
+# board names, and unreadable when the workflows could not be read at all. The
+# API says whether the workflow is on but not which value triggers it.
 gh_tasks_board_autocloses() {
-  local out=""
+  local out="" status=0
   out="$(gh_tasks_api -f login="$1" -F num="$2" \
     -f query='query($login: String!, $num: Int!) {
       repositoryOwner(login: $login) {
@@ -885,7 +890,8 @@ gh_tasks_board_autocloses() {
         }
       }
     }' --jq '(.data.repositoryOwner.projectV2.workflows.nodes // [])[]
-      | "WORKFLOW\t\(.enabled)\t\(.name)"' 2>/dev/null)" || out=""
+      | "WORKFLOW\t\(.enabled)\t\(.name)"' 2>/dev/null)" || status=$?
+  if [[ "$status" -ne 0 ]]; then printf 'unreadable'; return 0; fi
   gh_tasks_autoclose_pick "$out"
 }
 
@@ -966,6 +972,19 @@ gh_tasks_resolve_blame() {
 # leave a task behind.
 GH_TASKS_VALUE_ID=""
 GH_TASKS_VALUE_SHOWN=""
+
+# True when YYYY-MM-DD $1 names a day on the calendar. The shape alone lets
+# 2026-06-31 through, to fail at GitHub after earlier writes have landed.
+gh_tasks_real_date() {
+  local y=$((10#${1:0:4})) m=$((10#${1:5:2})) d=$((10#${1:8:2})) last=31
+  case "$m" in
+    (4|6|9|11) last=30 ;;
+    (2) last=28
+        if (( y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) )); then last=29; fi ;;
+  esac
+  (( m >= 1 && m <= 12 && d >= 1 && d <= last ))
+}
+
 gh_tasks_field_value() {
   local resolved="$1" fid="$2" kind="$3" name="$4" raw="$5" found
   GH_TASKS_VALUE_ID="$raw"
@@ -978,7 +997,7 @@ gh_tasks_field_value() {
         exit 1
       fi ;;
     (DATE)
-      if ! [[ "$raw" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+      if ! [[ "$raw" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || ! gh_tasks_real_date "$raw"; then
         echo "Error: field '$name' takes a date as YYYY-MM-DD; got: $raw" >&2
         exit 1
       fi ;;

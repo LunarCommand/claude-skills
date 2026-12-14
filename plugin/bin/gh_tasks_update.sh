@@ -44,17 +44,20 @@ A field the board derives from the issue is not stored on the board, so
 --field refuses it. The title and milestone have flags of their own; labels and
 assignees are not written yet, and neither are multi-select fields.
 
-Every field, value, milestone and parent is checked before anything is
-written. The writes then go in this order: board fields, parent, title,
-milestone, and the note last, so a note explaining a rename posts only once the
-rename has landed.
+Every field name and value, the milestone, and that the parent exists are
+checked before anything is written. GitHub can still refuse a write no check
+foresees, such as a parent that would make a loop, and the output then names
+what had already been applied. The writes go in this order: board fields,
+parent, title, milestone, and the note last, so a note explaining a rename posts
+only once the rename has landed.
 
 A change to board fields alone needs --public-ok only when the board is
 public. A field value lives on the board, so a private board keeps it private
 even when the issue's repository is public. The exception is Status on an open
-issue, when the board's Auto-close workflow is on or cannot be read: that change
-can close the issue, so it follows the repository's rule. The output says when
-the board closed the issue within the few seconds the script waits.
+issue, when the board's Auto-close workflow is on or the script cannot tell
+whether it is: that change can close the issue, so it follows the repository's
+rule. The output says so, in a warning or ahead of a refusal, and says when the
+board closed the issue within the few seconds the script waits.
 
 The body is never rewritten. A task's body says what is true now and its
 comments are its history, so a correction is a comment.
@@ -80,7 +83,8 @@ else
 fi
 gh_tasks_preflight
 trap 'gh_tasks_cleanup' EXIT
-# An interrupt after a write reports what landed, as a failed write does.
+# An interrupt reports what was written and what was being sent, as a failed
+# write does.
 trap 'declare -F report_partial >/dev/null && report_partial; gh_tasks_cleanup; exit 130' INT
 trap 'declare -F report_partial >/dev/null && report_partial; gh_tasks_cleanup; exit 143' TERM
 
@@ -239,6 +243,12 @@ DIRECT=0
 FIELD_WRITE=0
 [[ ${#SETS[@]} -gt 0 || ${#CLEARS[@]} -gt 0 ]] && FIELD_WRITE=1
 
+if [[ -z "$ITEM_ID" ]] && { [[ ${#SETS[@]} -gt 0 ]] || [[ ${#CLEARS[@]} -gt 0 ]]; }; then
+  echo "Error: issue #$ISSUE is not on board $NUMBER under $LOGIN, so it has no" >&2
+  echo "  field values to set. Add it to the board first." >&2
+  exit 1
+fi
+
 # Every field and value is resolved here, so a misspelled one refuses while
 # nothing has changed. The write loops below only send what this settled.
 STATUS_SET=0
@@ -278,15 +288,16 @@ done
 AUTOCLOSE=false
 [[ "$STATUS_SET" -eq 1 && "$STATE" == OPEN ]] && AUTOCLOSE="$(gh_tasks_board_autocloses "$LOGIN" "$NUMBER")"
 ISSUE_WRITE="$(gh_tasks_issue_write "$DIRECT" "$STATUS_SET" "$AUTOCLOSE" "$STATE")"
-CAUSE=""
-if [[ "$DIRECT" -eq 0 && "$ISSUE_WRITE" -eq 1 ]]; then
-  case "$AUTOCLOSE" in
-    (true) CAUSE="Setting Status counts as writing to #$ISSUE: board $NUMBER's Auto-close workflow is on, and closes the issue when Status reaches the done value." ;;
-    (*)    CAUSE="Setting Status counts as writing to #$ISSUE: board $NUMBER's workflows did not say whether Auto-close is on, and if it is, it closes the issue when Status reaches the done value." ;;
-  esac
-fi
+# Said ahead of a refusal as well as in the warnings, so a dry run that refuses
+# still says the change can close the issue.
+CLOSE_LINE=""
+case "$AUTOCLOSE" in
+  (true)       CLOSE_LINE="Setting Status can close #$ISSUE: board $NUMBER's Auto-close workflow is on, and closes the issue when Status reaches the done value." ;;
+  (unknown)    CLOSE_LINE="Setting Status can close #$ISSUE: board $NUMBER's workflow list does not show whether Auto-close is on, and when it is, it closes the issue when Status reaches the done value." ;;
+  (unreadable) CLOSE_LINE="Setting Status can close #$ISSUE: board $NUMBER's workflows could not be read, so whether Auto-close is on is unknown; a retry may settle it." ;;
+esac
 gh_tasks_write_guard "$DECLARED" "$VIS" "$REPO" "$B_PUBLIC" \
-  "$ISSUE_WRITE" "$FIELD_WRITE" "$PUBLIC_OK" "board $NUMBER under $LOGIN" "$CAUSE"
+  "$ISSUE_WRITE" "$FIELD_WRITE" "$PUBLIC_OK" "board $NUMBER under $LOGIN" "$CLOSE_LINE"
 
 WARNINGS=""
 add_warning() {
@@ -301,19 +312,15 @@ elif [[ "$STATE" == "CLOSED" ]]; then
 fi
 if [[ "$STATUS_SET" -eq 1 && "$STATE" == OPEN ]]; then
   case "$AUTOCLOSE" in
-    (true)    add_warning "board $NUMBER closes an issue when its Status reaches the done value (GitHub's Auto-close workflow), so this change can close #$ISSUE" ;;
-    (unknown) add_warning "could not tell whether board $NUMBER's Auto-close workflow is on, so this Status change was treated as one that can close #$ISSUE" ;;
+    (true)       add_warning "board $NUMBER closes an issue when its Status reaches the done value (GitHub's Auto-close workflow), so this change can close #$ISSUE" ;;
+    (unknown)    add_warning "board $NUMBER's workflow list does not show whether its Auto-close workflow is on, so this Status change was treated as one that can close #$ISSUE" ;;
+    (unreadable) add_warning "could not read board $NUMBER's workflows, so this Status change was treated as one that can close #$ISSUE; a retry may settle whether it can" ;;
   esac
 fi
 [[ "$VIS" == "INTERNAL" ]] && add_warning "$REPO is INTERNAL, so this task is visible to everyone in the enterprise"
 [[ "$FIELDS_TOTAL" -gt "$FIELD_PAGE" ]] \
   && add_warning "the board has $FIELDS_TOTAL fields; only the first $FIELD_PAGE were read, so a field beyond them cannot be named (raise GH_TASKS_FIELD_PAGE)"
 
-if [[ -z "$ITEM_ID" ]] && { [[ ${#SETS[@]} -gt 0 ]] || [[ ${#CLEARS[@]} -gt 0 ]]; }; then
-  echo "Error: issue #$ISSUE is not on board $NUMBER under $LOGIN, so it has no" >&2
-  echo "  field values to set. Add it to the board first." >&2
-  exit 1
-fi
 [[ -z "$ITEM_ID" ]] && add_warning "issue #$ISSUE is not on board $NUMBER under $LOGIN"
 
 # The title and milestone are settled before the first write, so a misspelled
@@ -408,19 +415,35 @@ fi
 # reported before the failure rather than left for the user to discover.
 APPLIED=""
 STATUS_SENT=0
+# What is being sent and has not yet been confirmed. An interrupt or a failed
+# call can leave it landed with no answer, so it is reported as possibly done.
+PENDING=""
+PENDING_STATUS=0
 record() {
   [[ -n "$APPLIED" ]] && APPLIED="$APPLIED,"
   APPLIED="$APPLIED$1"
+  PENDING=""
+  PENDING_STATUS=0
 }
 report_partial() {
   # APPLIED doubles as the planned list under --dry-run, where nothing has been
   # sent.
   [[ "$DRY" -eq 0 ]] || return 0
-  [[ -n "$APPLIED" ]] || return 0
+  [[ -n "$APPLIED" || -n "$PENDING" ]] || return 0
   echo "Stopped part way. What was already applied to #$ISSUE:" >&2
-  printf '      %s\n' "$APPLIED" >&2
-  if [[ "$STATUS_SENT" -eq 1 && "$AUTOCLOSE" != false ]]; then
+  if [[ -n "$APPLIED" ]]; then
+    printf '      %s\n' "$APPLIED" >&2
+  else
+    echo "      nothing confirmed" >&2
+  fi
+  if [[ -n "$PENDING" ]]; then
+    echo "  This was being sent when it stopped, and may or may not have landed:" >&2
+    printf '      %s\n' "$PENDING" >&2
+  fi
+  if [[ "$AUTOCLOSE" != false && "$STATUS_SENT" -eq 1 ]]; then
     echo "  Status was set, so board $NUMBER's Auto-close workflow may still close #$ISSUE." >&2
+  elif [[ "$AUTOCLOSE" != false && "$PENDING_STATUS" -eq 1 ]]; then
+    echo "  Status may have been set, so board $NUMBER's Auto-close workflow may close #$ISSUE." >&2
   fi
 }
 MUT_OUT=""
@@ -445,17 +468,22 @@ mutate_field() {
 
 i=0
 while [[ "$i" -lt ${#SET_FID[@]} ]]; do
+  ENTRY="{\"field\": $(gh_tasks_json_string "${SET_CANON[$i]}"), \"value\": $(gh_tasks_json_string "${SET_SHOWN[$i]}")}"
   if [[ "$DRY" -eq 0 ]]; then
+    PENDING="$ENTRY"
+    PENDING_STATUS="${SET_STATUS[$i]}"
     mutate_field "${SET_FID[$i]}" "${SET_KIND[$i]}" "${SET_CANON[$i]}" "${SET_VID[$i]}"
     if [[ "${SET_STATUS[$i]}" -eq 1 ]]; then STATUS_SENT=1; fi
   fi
-  record "{\"field\": $(gh_tasks_json_string "${SET_CANON[$i]}"), \"value\": $(gh_tasks_json_string "${SET_SHOWN[$i]}")}"
+  record "$ENTRY"
   i=$((i + 1))
 done
 
 i=0
 while [[ "$i" -lt ${#CLR_FID[@]} ]]; do
+  ENTRY="{\"field\": $(gh_tasks_json_string "${CLR_CANON[$i]}"), \"value\": null}"
   if [[ "$DRY" -eq 0 ]]; then
+    PENDING="$ENTRY"
     mutate -f p="$PROJECT_ID" -f i="$ITEM_ID" -f f="${CLR_FID[$i]}" \
       -f query='mutation($p: ID!, $i: ID!, $f: ID!) {
         clearProjectV2ItemFieldValue(input: {projectId: $p, itemId: $i, fieldId: $f}) {
@@ -463,7 +491,7 @@ while [[ "$i" -lt ${#CLR_FID[@]} ]]; do
         }
       }' --jq '.data.clearProjectV2ItemFieldValue.projectV2Item.id'
   fi
-  record "{\"field\": $(gh_tasks_json_string "${CLR_CANON[$i]}"), \"value\": null}"
+  record "$ENTRY"
   i=$((i + 1))
 done
 
@@ -473,6 +501,7 @@ if [[ -n "$PARENT" ]]; then
   else
     # replaceParent: an issue has one parent, and a task being given a new one
     # is being moved rather than gaining a second.
+    PENDING="{\"parent\": $PARENT}"
     mutate -f parent="$PARENT_ID" -f sub="$ISSUE_ID" \
       -f query='mutation($parent: ID!, $sub: ID!) {
         addSubIssue(input: {issueId: $parent, subIssueId: $sub, replaceParent: true}) {
@@ -486,6 +515,7 @@ fi
 if [[ "$HAVE_TITLE" -eq 1 && "$TITLE_SKIP" -eq 0 ]]; then
   TITLE_TO="$TITLE_NEW"
   if [[ "$DRY" -eq 0 ]]; then
+    PENDING="{\"title\": {\"from\": ${I_TITLE:-null}, \"to\": $(gh_tasks_json_string "$TITLE_NEW")}}"
     mutate -f i="$ISSUE_ID" -f t="$TITLE_NEW" \
       -f query='mutation($i: ID!, $t: String!) {
         updateIssue(input: {id: $i, title: $t}) { issue { title } }
@@ -499,6 +529,12 @@ if [[ "$HAVE_TITLE" -eq 1 && "$TITLE_SKIP" -eq 0 ]]; then
 fi
 
 if [[ "$HAVE_MS" -eq 1 && "$MS_SKIP" -eq 0 ]]; then
+  MS_FROM_JSON=null
+  [[ -n "$MS_FROM" ]] && MS_FROM_JSON="$(gh_tasks_json_string "$MS_FROM")"
+  MS_TO_JSON=null
+  [[ "$MS_CLEAR" -eq 1 ]] || MS_TO_JSON="$(gh_tasks_json_string "$MS_TITLE")"
+  ENTRY="{\"milestone\": {\"from\": $MS_FROM_JSON, \"to\": $MS_TO_JSON}}"
+  [[ "$DRY" -eq 1 ]] || PENDING="$ENTRY"
   if [[ "$DRY" -eq 0 && "$MS_CLEAR" -eq 1 ]]; then
     mutate -f i="$ISSUE_ID" \
       -f query='mutation($i: ID!) {
@@ -512,17 +548,14 @@ if [[ "$HAVE_MS" -eq 1 && "$MS_SKIP" -eq 0 ]]; then
       }' --jq '.data.updateIssue.issue.milestone.title // ""'
     [[ -n "$MUT_OUT" ]] || { echo "Error: setting #$ISSUE's milestone returned none." >&2; report_partial; exit 1; }
   fi
-  MS_FROM_JSON=null
-  [[ -n "$MS_FROM" ]] && MS_FROM_JSON="$(gh_tasks_json_string "$MS_FROM")"
-  MS_TO_JSON=null
-  [[ "$MS_CLEAR" -eq 1 ]] || MS_TO_JSON="$(gh_tasks_json_string "$MS_TITLE")"
-  record "{\"milestone\": {\"from\": $MS_FROM_JSON, \"to\": $MS_TO_JSON}}"
+  record "$ENTRY"
 fi
 
 if [[ -n "$NOTE" ]]; then
   if [[ "$DRY" -eq 1 ]]; then
     record "{\"comment\": $(gh_tasks_json_string "$NOTE")}"
   else
+    PENDING="{\"comment\": $(gh_tasks_json_string "$NOTE")}"
     mutate -f sub="$ISSUE_ID" -f body="$NOTE" \
       -f query='mutation($sub: ID!, $body: String!) {
         addComment(input: {subjectId: $sub, body: $body}) {

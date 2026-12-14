@@ -287,8 +287,8 @@ issue is exactly as public as the repository holding it. Board metadata is
 judged by the board instead. A move has no such flag, since reordering
 publishes nothing. A change to board fields alone needs it only when the board
 itself is public, or when it sets Status on an open issue and the board's
-Auto-close workflow is on or cannot be read, since that workflow closes the
-issue. All four writers take `--dry-run`, which resolves every
+Auto-close workflow is on, or the script cannot tell whether it is, since that
+workflow closes the issue. All four writers take `--dry-run`, which resolves every
 name and value and prints what it would send without sending it.
 
 Closing posts its note before it closes, so the reason is in the task's history

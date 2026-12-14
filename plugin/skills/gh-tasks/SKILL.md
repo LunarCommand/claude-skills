@@ -168,13 +168,20 @@ on by default, sets Status when an issue closes. On a board without it, a field
 that tracks state wants setting with `gh_tasks_update.sh`, which the close does
 not guess at.
 
-**On a board with Auto-close on, setting Status to done is a close too.** It
-closes the issue with no note and no reason given, and nothing says in advance
-which value does it. So before setting Status to a value that reads as
-finished, run the change with `--dry-run`. If the output warns that it can
-close the task, treat it as a close even when the user asked for the field
-change in so many words: propose it and wait, then close with
-`gh_tasks_close.sh` first, so the note lands, before setting the field.
+**On a board with Auto-close on, setting Status to its done value is a close
+too.** It closes the issue with no note and no reason given. The script cannot
+read which value that is; by default it is Done, and when the board's values
+leave it unclear, ask the user. Its "can close" warning appears on every Status
+change the board could act on, whatever the value, so the warning tells you the
+board is one that closes, and the value tells you whether this change does.
+
+So before setting Status to what may be the done value, run the change with
+`--dry-run`. If the output says the change can close the task, treat it as a
+close even when the user asked for the field change in so many words: propose
+it and wait, then close with `gh_tasks_close.sh` first, so the note lands,
+before setting the field. The output says it in a warning, whether Auto-close
+is on or the script cannot tell, and in a line beginning "Setting Status can
+close" ahead of a refusal at 78, so a dry run that refuses still says it.
 
 **A move changes what is next**, so it is the user's call and not an
 improvement to make unasked. `gh_tasks_move.sh` takes `--top` or `--after N`,
@@ -193,18 +200,18 @@ means the destination is wrong.
 
 A change to board fields alone is judged by the board instead.
 `gh_tasks_update.sh` with only `--field` or `--clear` writes nothing to the
-issue, and a field value is as visible as the board holding it. So a status
+issue, and a field value is as visible as the board holding it. So a field
 change on a private board needs no `--public-ok`, even for an issue in a public
 repository, and a field change on a public board needs it, whatever the
-repository. Add a note, a title, a milestone or a parent to the same call and
+repository. Status can be the exception, below. Add a note, a title, a milestone or a parent to the same call and
 the repository's rule applies again.
 
 One exception covers Status. GitHub's built-in "Auto-close issue" workflow, on
 by default for a new board, closes the issue when its Status reaches the
 board's done value. On a board where it is on, or where the script cannot tell,
 a Status change on an open issue counts as writing to the issue and follows the
-repository's rule, and a refusal says which of the two caused it. The output
-warns that the change can close the task. When the board closes it within the
+repository's rule. The output says the change can close the task, in a warning
+or ahead of a refusal. When the board closes it within the
 few seconds the script waits, a second warning says so and `state` reads
 `CLOSED`. A close that comes later goes unseen.
 
@@ -256,9 +263,10 @@ tell anyone where they are.
 
 ## Visibility
 
-**An item is exactly as public as the repository its issue lives in.** The
-board's own privacy hides the board and its field values, nothing more: the
-issue's title, body and comments stay as public as its repository. A private board may hold
+**An issue is exactly as public as the repository it lives in, and a board
+field's value is as public as the board.** The board's own privacy hides the
+board and its field values, nothing more: the issue's title, body and comments
+stay as public as its repository. A private board may hold
 items from public repos, each governed by its own repo.
 
 Never tell the user a private board makes a public item private. If `warnings`
@@ -311,8 +319,8 @@ the session predates the install. Neither is a reason to edit a script.
   asked for
 - Always propose a close and wait; it cannot be undone, and the reason is the
   user's to give. On a board with Auto-close on, setting Status to done is a
-  close: dry-run a Status change to a finished value first, and treat a "can
-  close" warning as a close
+  close: dry-run a Status change to what may be the done value first, and
+  treat "can close" in its output, a warning or a refusal, as a close
 - Never reorder a board unasked; board order is the user's working order
 - Say plainly what is not implemented — reopening, clearing a parent,
   multi-select fields, rewriting a body — rather than finding another way

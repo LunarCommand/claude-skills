@@ -1132,11 +1132,11 @@ else
   echo "        expected: 0 78 0 78 0 78 0"
 fi
 
-# When a Status change counts as an issue write only because of Auto-close, the
-# refusal has to say so, or it reads as a plain repository refusal. The cause is
-# printed only ahead of that refusal: not when --public-ok lets the write
-# through, not for a private repository, and not when a private declaration
-# refuses for its own reason.
+# A Status change that can close the issue has to say so even when the guard
+# refuses it, or a dry run that refuses hides the close. The line is printed
+# ahead of either visibility refusal, and not when --public-ok lets the write
+# through, when nothing refuses, or when a declaration refuses for its own
+# reason.
 cause_got="$(
   # shellcheck source=../plugin/bin/lib/gh_tasks_lib.sh
   . plugin/bin/lib/gh_tasks_lib.sh
@@ -1147,13 +1147,15 @@ cause_got="$(
   }
   c unspecified PUBLIC  o/r false 1 1 0   # refused on the repository
   c unspecified PUBLIC  o/r false 1 1 1   # let through by --public-ok
-  c unspecified PRIVATE o/r false 1 1 0   # private repository
+  c unspecified PRIVATE o/r false 1 1 0   # nothing refuses
   c private     PUBLIC  o/r false 1 1 0   # refused for the declaration
+  c unspecified PRIVATE o/r true  1 1 0   # refused on the board
+  c public      PRIVATE o/r true  1 1 0   # refused for the declaration
 )"
-if [[ "$cause_got" == "ynnn" ]]; then
-  pass "refusal cause  a refusal caused by Auto-close says so, and only then"
+if [[ "$cause_got" == "ynnnyn" ]]; then
+  pass "refusal cause  a refused change that can close the issue still says so"
 else
-  fail "refusal cause  gh_tasks_write_guard printed its cause wrongly: got '$cause_got', want 'ynnn'"
+  fail "refusal cause  gh_tasks_write_guard printed its line wrongly: got '$cause_got', want 'ynnnyn'"
 fi
 
 # A board's Auto-close workflow turns a Status change into a close, which is as
@@ -1168,11 +1170,12 @@ iw_got="$(
   gh_tasks_issue_write 0 0 true OPEN
   # A closed issue cannot be closed again, so its Status is board data alone.
   gh_tasks_issue_write 0 1 true CLOSED; gh_tasks_issue_write 1 0 false CLOSED
+  gh_tasks_issue_write 0 1 unreadable OPEN
 )"
-if [[ "$(printf '%s' "$iw_got" | tr -d '\n')" == "1011001" ]]; then
+if [[ "$(printf '%s' "$iw_got" | tr -d '\n')" == "10110011" ]]; then
   pass "auto-close   a Status change on an open issue, on a board that may close it, counts as an issue write"
 else
-  fail "auto-close   gh_tasks_issue_write decided wrongly: $(printf '%s' "$iw_got" | tr '\n' ' ')(want 1 0 1 1 0 0 1)"
+  fail "auto-close   gh_tasks_issue_write decided wrongly: $(printf '%s' "$iw_got" | tr '\n' ' ')(want 1 0 1 1 0 0 1 1)"
 fi
 
 # Reading the workflows must fail closed. An empty list, a list without the
@@ -1187,11 +1190,16 @@ ap_got="$(
   gh_tasks_autoclose_pick "$W"$'\nWORKFLOW\tfalse\tAuto-close issue'
   gh_tasks_autoclose_pick "$W"$'\nWORKFLOW\ttrue\tAuto-close issue'
   gh_tasks_autoclose_pick $'WORKFLOW\ttrue\tAuto-close issue (copy)'
+  # A read that fails is its own answer, so the message can say a retry may help.
+  gh_tasks_api() { return 1; }
+  gh_tasks_board_autocloses o 1; echo
+  gh_tasks_api() { printf 'WORKFLOW\ttrue\tAuto-close issue\n'; }
+  gh_tasks_board_autocloses o 1; echo
 )"
-if [[ "$(printf '%s' "$ap_got" | tr '\n' ' ')" == "unknown unknown false true unknown" ]]; then
+if [[ "$(printf '%s' "$ap_got" | tr '\n' ' ')" == "unknown unknown false true unknown unreadable true" ]]; then
   pass "workflows    only a listed, switched-off Auto-close reads as off"
 else
-  fail "workflows    gh_tasks_autoclose_pick decided wrongly: '$(printf '%s' "$ap_got" | tr '\n' ' ')' (want 'unknown unknown false true unknown')"
+  fail "workflows    gh_tasks_autoclose_pick decided wrongly: '$(printf '%s' "$ap_got" | tr '\n' ' ')' (want 'unknown unknown false true unknown unreadable true')"
 fi
 
 # A name holding a backslash must match itself. awk reads escapes in a -v value,
@@ -1199,18 +1207,36 @@ fi
 bs_got="$(
   # shellcheck source=../plugin/bin/lib/gh_tasks_lib.sh
   . plugin/bin/lib/gh_tasks_lib.sh
-  R=$'FIELD\tTEXT\tF1\tdir\\name\nFIELD\tTEXT\tF2\t1.10\nOPTION\tF1\tO1\tC:\\temp\nLABEL\tL1\tneeds\\triage'
+  R=$'FIELD\tTEXT\tF1\tdir\\name\nFIELD\tTEXT\tF2\t1.10\nOPTION\tF1\tO1\tC:\\temp\nOPTION\tF1\tO2\t1.10\nOPTION\tF1\tO3\t1.1\nLABEL\tL1\tneeds\\triage\nLABEL\tL2\t1.10\nLABEL\tL3\t1.1'
   printf '%s|' "$(gh_tasks_field_id "$R" 'dir\name' 2>/dev/null | cut -f1)"
   printf '%s|' "$(gh_tasks_option_id "$R" F1 'C:\temp' Field 2>/dev/null | cut -f1)"
   printf '%s|' "$(gh_tasks_label_id "$R" 'needs\triage' o/r 2>/dev/null | cut -f1)"
-  # awk compares two number-shaped strings as numbers, so 1.1 would equal 1.10.
+  # awk compares two number-shaped strings as numbers, so 1.1 would equal 1.10:
+  # a field finds no match, and an option or a label finds two, or the first.
   printf '%s|' "$(gh_tasks_field_id "$R" '1.1' 2>/dev/null | cut -f1)"
-  printf '%s' "$(gh_tasks_field_id "$R" '1.10' 2>/dev/null | cut -f1)"
+  printf '%s|' "$(gh_tasks_field_id "$R" '1.10' 2>/dev/null | cut -f1)"
+  printf '%s|' "$(gh_tasks_option_id "$R" F1 '1.1' Field 2>/dev/null | cut -f1)"
+  printf '%s' "$(gh_tasks_label_id "$R" '1.1' o/r 2>/dev/null | cut -f1)"
 )"
-if [[ "$bs_got" == "F1|O1|L1||F2" ]]; then
+if [[ "$bs_got" == "F1|O1|L1||F2|O3|L3" ]]; then
   pass "backslash   names holding a backslash, or shaped like a number, match only themselves"
 else
-  fail "backslash   a matcher altered a name before comparing it: got '$bs_got', want 'F1|O1|L1||F2'"
+  fail "backslash   a matcher altered a name before comparing it: got '$bs_got', want 'F1|O1|L1||F2|O3|L3'"
+fi
+
+# A date is checked against the calendar before anything is written. The shape
+# alone lets 2026-06-31 through, to fail at GitHub after earlier writes landed.
+date_got="$(
+  # shellcheck source=../plugin/bin/lib/gh_tasks_lib.sh
+  . plugin/bin/lib/gh_tasks_lib.sh
+  for d in 2026-06-31 2026-02-29 2024-02-29 1900-02-29 2000-02-29 2026-13-01 2026-08-09; do
+    ( gh_tasks_field_value "" F1 DATE Due "$d" ) >/dev/null 2>&1 && printf 'y' || printf 'n'
+  done
+)"
+if [[ "$date_got" == "nnynyny" ]]; then
+  pass "dates       a date has to exist on the calendar, leap years included"
+else
+  fail "dates       gh_tasks_field_value judged dates wrongly: got '$date_got', want 'nnynyny'"
 fi
 
 # The central invariant of the plugin layout: a SKILL.md must name its scripts

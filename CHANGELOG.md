@@ -44,16 +44,20 @@ This project follows [Keep a Changelog](https://keepachangelog.com/) loosely and
   closes an issue when its Status reaches the board's done value, about a
   second after the change. On a board where that workflow is on, or where the
   script cannot tell, a Status change on an open issue now follows the
-  repository's `--public-ok` rule and says why when it refuses. It warns that
-  it can close the task, and reports a close that comes within a few seconds.
-  The skill dry-runs a Status change to a finished value first and treats one
-  that can close as a close: propose it, wait, and close with the note first.
+  repository's `--public-ok` rule. It says the change can close the task, in a
+  warning or ahead of a refusal, and reports a close that comes within a few
+  seconds. The skill dry-runs a Status change to what may be the done value
+  first and treats one that can close as a close: propose it, wait, and close
+  with the note first.
   `gh_tasks_add.sh` setting Status on a new task is not covered yet (#88).
 - **A misspelled field value no longer leaves an update half done.**
   `gh_tasks_update.sh` checked each field's value just before writing it, so a
   bad value after a good one stopped with the first already written and nothing
-  saying so. Every field, value and parent is now checked before the first
-  write, and an interrupt reports what had already landed.
+  saying so. Every field name and value, and whether the parent exists, is now
+  checked before the first write, and a date has to exist on the calendar:
+  2026-06-31 is refused, by `gh_tasks_add.sh` too. When GitHub still refuses a
+  write part way, or the run is interrupted, the report names what landed and
+  what was being sent, which may have landed too.
 - **Names holding a backslash, or shaped like a number, match themselves.**
   Field names, field values and labels were compared after awk had read
   backslash escapes in them, so a value such as `C:\temp` never matched its own
