@@ -14,6 +14,42 @@ update only when `version` changes — see [docs/RELEASING.md](docs/RELEASING.md
 This project follows [Keep a Changelog](https://keepachangelog.com/) loosely and
 [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### gh-tasks
+
+- **A task can be renamed.** `gh_tasks_update.sh --title` renames the issue.
+  Before, a changed title meant handing the user a `gh issue edit` command to
+  run. The skill proposes the new title with a note saying why, and waits, as it
+  does for a new task's title. The issue's timeline keeps the old title but not
+  the reason, so a rename with no note still goes through, with a warning.
+  (#75)
+- **A task can be put in a milestone.** `gh_tasks_update.sh --milestone`
+  matches the repository's milestones exactly and then ignoring case, the way
+  field values are matched, and `--milestone none` clears it. GitHub allows two
+  milestones whose titles differ only in case, so a name that matches both is
+  refused rather than guessed. An unknown name lists the open milestones, a
+  closed milestone is set with a warning, and a repository that has a milestone
+  named "none" has `--milestone none` refused as ambiguous. The milestone is
+  settled before anything is written. (#80)
+- **A status change on a private board no longer asks for `--public-ok`.**
+  `gh_tasks_update.sh` refused every write to an issue in a public repository,
+  including a change to board fields alone, which writes nothing to the issue.
+  A field value is as visible as the board that holds it, so a field-only change
+  is now judged by the board: it needs `--public-ok` on a public board and not
+  on a private one. A note, title, milestone or parent still follows the
+  repository.
+- **A Status change that closes the issue is no longer silent.** GitHub turns
+  on an "Auto-close issue" workflow for every new board, which closes an issue
+  when its Status reaches the board's done value, about a second after the
+  change. On a board where that workflow is on, a Status change now follows the
+  repository's `--public-ok` rule, warns that it can close the task, and reports
+  the close when it happens. The skill treats setting Status to done there as a
+  close: propose it, wait, and close with the note first.
+- **Names holding a backslash match themselves.** Field names, field values and
+  labels were compared after awk had read backslash escapes in them, so a value
+  such as `C:\temp` never matched its own spelling.
+
 ## v1.6.2 — 2026-12-02
 
 ### setup

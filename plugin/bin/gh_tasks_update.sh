@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Changes one task: its board fields, a note appended as a comment, its parent.
+# Changes one task: its board fields, its title and milestone, a note appended
+# as a comment, its parent.
 # Usage: gh_tasks_update.sh <issue_number> [--field "Name=Value"]...
-#                           [--clear "Name"]... [--note "text"] [--parent N]
+#                           [--clear "Name"]... [--title "..."]
+#                           [--milestone "name"|none] [--note "text"] [--parent N]
 #                           [--repo owner/name] [--owner login --number N]
 #                           [--dry-run] [--public-ok]
 set -euo pipefail
@@ -10,12 +12,16 @@ usage() {
   cat <<'USAGE'
 Usage: gh_tasks_update.sh <issue_number> [options]
 
-Changes one task and prints what it changed as JSON. Field values and the
-parent are set; a note is appended as a comment, never replacing the body.
+Changes one task and prints what it changed as JSON. Field values, the title,
+the milestone and the parent are set; a note is appended as a comment, never
+replacing the body.
 
 Options:
   --field "Name=Value"   set a board field, repeatable
   --clear "Name"         unset a board field, repeatable
+  --title "..."          rename the issue; give --note too, saying why
+  --milestone "name"     set the issue's milestone, matched exactly and then
+                         ignoring case; "none" clears it
   --note "text"          append a comment
   --parent N             make issue N this task's parent
   --repo owner/name      the repository holding the task (default: the current
@@ -24,7 +30,9 @@ Options:
   --owner login          board owner, skipping discovery
   --number N             board number, skipping discovery
   --dry-run              resolve and print what would be sent, writing nothing
-  --public-ok            permit writing to a PUBLIC repository
+  --public-ok            permit a write that would be world-readable: anything
+                         written to an issue in a PUBLIC repository, or a field
+                         on a PUBLIC board
   -h, --help             this text
 
 Field and value names are matched against the board's own field list, exactly
@@ -32,9 +40,19 @@ first and then ignoring case, and a name matching more than one field is
 refused rather than guessed. Nothing is written for a name the board does not
 have.
 
-A field the board derives from the issue -- its title, labels, assignees or
-milestone -- is not stored on the board and is refused with the place it does
-live. Multi-select fields are not written yet.
+A field the board derives from the issue is not stored on the board, so
+--field refuses it. The title and milestone have flags of their own; labels and
+assignees are not written yet, and neither are multi-select fields.
+
+Every name is checked before anything is written. The writes then go in this
+order: board fields, parent, title, milestone, and the note last, so a note
+explaining a rename posts only once the rename has landed.
+
+A change to board fields alone needs --public-ok only when the board is
+public. A field value lives on the board, so a private board keeps it private
+even when the issue's repository is public. The exception is Status on a board
+whose Auto-close workflow is on: that change can close the issue, so it follows
+the repository's rule, and the output says when the board closed it.
 
 The body is never rewritten. A task's body says what is true now and its
 comments are its history, so a correction is a comment.
@@ -69,6 +87,10 @@ LOGIN=""
 NUMBER=""
 NOTE=""
 PARENT=""
+TITLE_NEW=""
+HAVE_TITLE=0
+MS_WANT=""
+HAVE_MS=0
 DRY=0
 PUBLIC_OK=0
 SETS=()
@@ -76,12 +98,14 @@ CLEARS=()
 
 # Read by gh_tasks_need_value: a flag written where a value belongs is refused
 # rather than consumed as that value.
-GH_TASKS_FLAGS="--field --clear --note --parent --repo --owner --number --dry-run --public-ok"
+GH_TASKS_FLAGS="--field --clear --title --milestone --note --parent --repo --owner --number --dry-run --public-ok"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     (--field)     gh_tasks_need_value --field $# "${2:-}" "$GH_TASKS_FLAGS"; SETS+=("$2"); shift 2 ;;
     (--clear)     gh_tasks_need_value --clear $# "${2:-}" "$GH_TASKS_FLAGS"; CLEARS+=("$2"); shift 2 ;;
+    (--title)     gh_tasks_need_value --title $# "${2:-}" "$GH_TASKS_FLAGS"; TITLE_NEW="$2"; HAVE_TITLE=1; shift 2 ;;
+    (--milestone) gh_tasks_need_value --milestone $# "${2:-}" "$GH_TASKS_FLAGS"; MS_WANT="$2"; HAVE_MS=1; shift 2 ;;
     (--note)      gh_tasks_need_value --note $# "${2:-}" "$GH_TASKS_FLAGS"; NOTE="$2"; shift 2 ;;
     (--parent)    gh_tasks_need_value --parent $# "${2:-}" "$GH_TASKS_FLAGS"; PARENT="$2"; shift 2 ;;
     (--repo)      gh_tasks_need_value --repo $# "${2:-}" "$GH_TASKS_FLAGS"; REPO="$2"; shift 2 ;;
@@ -119,9 +143,32 @@ if { [[ -n "$LOGIN" ]] && [[ -z "$NUMBER" ]]; } || { [[ -z "$LOGIN" ]] && [[ -n 
   echo "Error: --owner and --number go together." >&2
   exit 1
 fi
-if [[ ${#SETS[@]} -eq 0 && ${#CLEARS[@]} -eq 0 && -z "$NOTE" && -z "$PARENT" ]]; then
-  echo "Error: nothing to change. Give --field, --clear, --note or --parent." >&2
+if [[ ${#SETS[@]} -eq 0 && ${#CLEARS[@]} -eq 0 && -z "$NOTE" && -z "$PARENT" \
+      && "$HAVE_TITLE" -eq 0 && "$HAVE_MS" -eq 0 ]]; then
+  echo "Error: nothing to change. Give --field, --clear, --title, --milestone, --note or --parent." >&2
   exit 1
+fi
+if [[ "$HAVE_TITLE" -eq 1 ]]; then
+  if [[ -z "${TITLE_NEW//[[:space:]]/}" ]]; then
+    echo "Error: --title cannot be empty." >&2
+    exit 1
+  fi
+  if [[ "$TITLE_NEW" == *$'\n'* || "$TITLE_NEW" == *$'\r'* ]]; then
+    echo "Error: --title must be one line." >&2
+    exit 1
+  fi
+  if [[ ${#TITLE_NEW} -gt 256 ]]; then
+    echo "Error: --title is ${#TITLE_NEW} characters; GitHub allows 256." >&2
+    exit 1
+  fi
+fi
+MS_CLEAR=0
+if [[ "$HAVE_MS" -eq 1 ]]; then
+  if [[ -z "${MS_WANT//[[:space:]]/}" ]]; then
+    echo "Error: --milestone needs a name, or none to clear it." >&2
+    exit 1
+  fi
+  [[ "$(printf '%s' "$MS_WANT" | tr '[:upper:]' '[:lower:]')" == none ]] && MS_CLEAR=1
 fi
 for spec in ${SETS[@]+"${SETS[@]}"}; do
   case "$spec" in
@@ -181,9 +228,26 @@ B_URL="$(gh_tasks_resolved "$RESOLVED" BOARDURL)"
 I_URL="$(gh_tasks_resolved "$RESOLVED" ISSUEURL)"
 I_TITLE="$(gh_tasks_resolved "$RESOLVED" ISSUETITLE)"
 FIELDS_TOTAL="$(gh_tasks_resolved "$RESOLVED" FIELDSTOTAL)"
+B_PUBLIC="$(gh_tasks_resolved "$RESOLVED" BOARDPUBLIC)"
 FIELD_PAGE="$(gh_tasks_field_page)" || exit $?
 
-gh_tasks_visibility_guard "$DECLARED" "$VIS" "$REPO" "$PUBLIC_OK"
+DIRECT=0
+[[ -n "$NOTE" || -n "$PARENT" || "$HAVE_TITLE" -eq 1 || "$HAVE_MS" -eq 1 ]] && DIRECT=1
+FIELD_WRITE=0
+[[ ${#SETS[@]} -gt 0 || ${#CLEARS[@]} -gt 0 ]] && FIELD_WRITE=1
+# Names are resolved here only to learn whether Status is among them; an unknown
+# name refuses now, before anything is written, as it would below.
+STATUS_SET=0
+for spec in ${SETS[@]+"${SETS[@]}"}; do
+  FOUND="$(gh_tasks_field_id "$RESOLVED" "${spec%%=*}")" || exit $?
+  IFS=$'\t' read -r _ _ CANON <<<"$FOUND"
+  [[ "$(printf '%s' "$CANON" | tr '[:upper:]' '[:lower:]')" == status ]] && STATUS_SET=1
+done
+AUTOCLOSE=false
+[[ "$STATUS_SET" -eq 1 ]] && AUTOCLOSE="$(gh_tasks_board_autocloses "$LOGIN" "$NUMBER")"
+ISSUE_WRITE="$(gh_tasks_issue_write "$DIRECT" "$STATUS_SET" "$AUTOCLOSE")"
+gh_tasks_write_guard "$DECLARED" "$VIS" "$REPO" "$B_PUBLIC" \
+  "$ISSUE_WRITE" "$FIELD_WRITE" "$PUBLIC_OK" "board $NUMBER under $LOGIN"
 
 WARNINGS=""
 add_warning() {
@@ -192,6 +256,12 @@ add_warning() {
 }
 
 [[ "$STATE" == "CLOSED" ]] && add_warning "issue #$ISSUE is closed; the change was applied to a closed task"
+if [[ "$STATUS_SET" -eq 1 && "$STATE" == OPEN ]]; then
+  case "$AUTOCLOSE" in
+    (true)    add_warning "board $NUMBER closes an issue when its Status reaches the done value (GitHub's Auto-close workflow), so this change can close #$ISSUE" ;;
+    (unknown) add_warning "could not read board $NUMBER's workflows, so this Status change was treated as one that can close #$ISSUE" ;;
+  esac
+fi
 [[ "$VIS" == "INTERNAL" ]] && add_warning "$REPO is INTERNAL, so this task is visible to everyone in the enterprise"
 [[ "$FIELDS_TOTAL" -gt "$FIELD_PAGE" ]] \
   && add_warning "the board has $FIELDS_TOTAL fields; only the first $FIELD_PAGE were read, so a field beyond them cannot be named (raise GH_TASKS_FIELD_PAGE)"
@@ -202,6 +272,70 @@ if [[ -z "$ITEM_ID" ]] && { [[ ${#SETS[@]} -gt 0 ]] || [[ ${#CLEARS[@]} -gt 0 ]]
   exit 1
 fi
 [[ -z "$ITEM_ID" ]] && add_warning "issue #$ISSUE is not on board $NUMBER under $LOGIN"
+
+# The title and milestone are settled before the first write, so a misspelled
+# milestone refuses while nothing has changed.
+TITLE_SKIP=0
+if [[ "$HAVE_TITLE" -eq 1 ]]; then
+  if [[ "$(gh_tasks_json_string "$TITLE_NEW")" == "$I_TITLE" ]]; then
+    TITLE_SKIP=1
+    add_warning "issue #$ISSUE already has that title; nothing was sent for it"
+  elif [[ -z "$NOTE" ]]; then
+    add_warning "retitled with no --note: the issue's timeline keeps the old title, but not why it changed"
+  fi
+fi
+
+MS_ID=""
+MS_TITLE=""
+MS_FROM=""
+MS_SKIP=0
+if [[ "$HAVE_MS" -eq 1 ]]; then
+  MSTATUS=0
+  MS_LINES="$(gh_tasks_milestone_lookup "$REPO" "$ISSUE" "$MS_WANT")" || MSTATUS=$?
+  [[ "$MSTATUS" -eq 0 ]] || exit "$MSTATUS"
+  MS_FROM="$(printf '%s\n' "$MS_LINES" | awk '/^CURRENT\t/ { sub(/^CURRENT\t/, ""); print; exit }')"
+  if [[ "$MS_CLEAR" -eq 1 ]]; then
+    if printf '%s\n' "$MS_LINES" | awk -F'\t' '
+        $1 == "MILESTONE" { t = $4; for (i = 5; i <= NF; i++) t = t "\t" $i
+                            if (tolower(t) == "none") found = 1 }
+        END { exit !found }'; then
+      echo "Error: $REPO has a milestone titled none, so --milestone none could mean" >&2
+      echo "  clearing the milestone or setting that one. Nothing was written." >&2
+      exit 1
+    fi
+    if [[ -z "$MS_FROM" ]]; then
+      MS_SKIP=1
+      add_warning "issue #$ISSUE has no milestone, so there was nothing to clear"
+    fi
+  else
+    PICK_STATUS=0
+    PICKED="$(gh_tasks_milestone_pick "$MS_LINES" "$MS_WANT" "$REPO")" || PICK_STATUS=$?
+    if [[ "$PICK_STATUS" -eq 2 ]]; then
+      OPEN_MS="$(gh_tasks_api -f owner="${REPO%%/*}" -f name="${REPO#*/}" \
+        -f query='query($owner: String!, $name: String!) {
+          repository(owner: $owner, name: $name) {
+            milestones(first: 20, states: [OPEN]) { totalCount nodes { title } }
+          }
+        }' --jq '.data.repository.milestones | "\(.totalCount)", (.nodes[] | "    \(.title)")')" || OPEN_MS=""
+      if [[ -n "$OPEN_MS" ]]; then
+        if [[ "${OPEN_MS%%$'\n'*}" == 0 ]]; then
+          echo "  It has no open milestones. Creating one is not implemented." >&2
+        else
+          echo "  Its open milestones (${OPEN_MS%%$'\n'*} in all):" >&2
+          printf '%s\n' "${OPEN_MS#*$'\n'}" >&2
+        fi
+      fi
+      exit 1
+    fi
+    [[ "$PICK_STATUS" -eq 0 ]] || exit 1
+    IFS=$'\t' read -r MS_ID MS_STATE MS_TITLE <<<"$PICKED"
+    [[ "$MS_STATE" == CLOSED ]] && add_warning "milestone '$MS_TITLE' is closed"
+    if [[ "$MS_FROM" == "$MS_TITLE" ]]; then
+      MS_SKIP=1
+      add_warning "issue #$ISSUE is already in milestone '$MS_TITLE'; nothing was sent for it"
+    fi
+  fi
+fi
 
 # A write that stops half way has still changed the queue, so what landed is
 # reported before the failure rather than left for the user to discover.
@@ -310,6 +444,41 @@ if [[ -n "$PARENT" ]]; then
   fi
 fi
 
+if [[ "$HAVE_TITLE" -eq 1 && "$TITLE_SKIP" -eq 0 ]]; then
+  TITLE_TO="$TITLE_NEW"
+  if [[ "$DRY" -eq 0 ]]; then
+    mutate -f i="$ISSUE_ID" -f t="$TITLE_NEW" \
+      -f query='mutation($i: ID!, $t: String!) {
+        updateIssue(input: {id: $i, title: $t}) { issue { title } }
+      }' --jq '.data.updateIssue.issue.title // ""'
+    [[ -n "$MUT_OUT" ]] || { echo "Error: renaming #$ISSUE returned no title." >&2; report_partial; exit 1; }
+    # Reported as GitHub stored it, rather than as it was sent.
+    TITLE_TO="$MUT_OUT"
+  fi
+  record "{\"title\": {\"from\": ${I_TITLE:-null}, \"to\": $(gh_tasks_json_string "$TITLE_TO")}}"
+fi
+
+if [[ "$HAVE_MS" -eq 1 && "$MS_SKIP" -eq 0 ]]; then
+  if [[ "$DRY" -eq 0 && "$MS_CLEAR" -eq 1 ]]; then
+    mutate -f i="$ISSUE_ID" \
+      -f query='mutation($i: ID!) {
+        updateIssue(input: {id: $i, milestoneId: null}) { issue { number milestone { title } } }
+      }' --jq '.data.updateIssue.issue | select(.milestone == null) | .number'
+    [[ -n "$MUT_OUT" ]] || { echo "Error: clearing #$ISSUE's milestone did not take." >&2; report_partial; exit 1; }
+  elif [[ "$DRY" -eq 0 ]]; then
+    mutate -f i="$ISSUE_ID" -f m="$MS_ID" \
+      -f query='mutation($i: ID!, $m: ID!) {
+        updateIssue(input: {id: $i, milestoneId: $m}) { issue { milestone { title } } }
+      }' --jq '.data.updateIssue.issue.milestone.title // ""'
+    [[ -n "$MUT_OUT" ]] || { echo "Error: setting #$ISSUE's milestone returned none." >&2; report_partial; exit 1; }
+  fi
+  MS_FROM_JSON=null
+  [[ -n "$MS_FROM" ]] && MS_FROM_JSON="$(gh_tasks_json_string "$MS_FROM")"
+  MS_TO_JSON=null
+  [[ "$MS_CLEAR" -eq 1 ]] || MS_TO_JSON="$(gh_tasks_json_string "$MS_TITLE")"
+  record "{\"milestone\": {\"from\": $MS_FROM_JSON, \"to\": $MS_TO_JSON}}"
+fi
+
 if [[ -n "$NOTE" ]]; then
   if [[ "$DRY" -eq 1 ]]; then
     record "{\"comment\": $(gh_tasks_json_string "$NOTE")}"
@@ -321,6 +490,27 @@ if [[ -n "$NOTE" ]]; then
         }
       }' --jq '.data.addComment.commentEdge.node.url | tojson'
     record "{\"comment\": $MUT_OUT}"
+  fi
+fi
+
+# The Auto-close workflow closes the issue about a second after the Status
+# write, and nothing in the mutation's answer says so. The state is read again a
+# few times, and only after a Status change on a board that may close.
+if [[ "$DRY" -eq 0 && "$STATUS_SET" -eq 1 && "$AUTOCLOSE" != false && "$STATE" == OPEN ]]; then
+  NOW=""
+  for _ in 1 2 3 4 5; do
+    sleep 1
+    NOW="$(gh_tasks_api -f owner="${REPO%%/*}" -f name="${REPO#*/}" -F num="$ISSUE" \
+      -f query='query($owner: String!, $name: String!, $num: Int!) {
+        repository(owner: $owner, name: $name) { issue(number: $num) { state } }
+      }' --jq '.data.repository.issue.state // ""' 2>/dev/null)" || NOW=""
+    [[ "$NOW" == CLOSED ]] && break
+  done
+  if [[ "$NOW" == CLOSED ]]; then
+    STATE=CLOSED
+    add_warning "the board closed #$ISSUE in answer to the Status change; it is now CLOSED, with no note saying why"
+  elif [[ -z "$NOW" ]]; then
+    add_warning "could not read #$ISSUE's state after the change, so whether the board closed it is unknown"
   fi
 fi
 

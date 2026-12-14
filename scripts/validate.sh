@@ -1081,6 +1081,87 @@ else
   fail "option flags  a script's GH_TASKS_FLAGS disagrees with its own options:"; printf '%s\n' "$out" | sed 's/^/        /'
 fi
 
+# gh_tasks_milestone_pick decides which milestone a name means. GitHub allows
+# two titles that differ only in case, so a wrong pick sets a real issue's
+# milestone silently; the rule is asserted here on fixed lines.
+ms_got="$(
+  # shellcheck source=../plugin/bin/lib/gh_tasks_lib.sh
+  . plugin/bin/lib/gh_tasks_lib.sh
+  pick() {
+    local r rc=0
+    r="$(gh_tasks_milestone_pick "$1" "$2" o/r 2>/dev/null)" || rc=$?
+    printf '%s %s\n' "$rc" "${r%%$'\t'*}"
+  }
+  L=$'MILESTONESTOTAL\t4\nMILESTONE\tM1\tOPEN\tRelease A\nMILESTONE\tM2\tOPEN\trelease a\nMILESTONE\tM3\tCLOSED\tShipped\nMILESTONE\tM4\tOPEN\ta\\b'
+  pick "$L" "Release A"; pick "$L" "release a"; pick "$L" "RELEASE A"
+  pick "$L" "shipped"; pick "$L" "Nope"; pick "$L" 'a\b'
+  L=$'MILESTONESTOTAL\t150\nMILESTONE\tM9\tOPEN\tAlpha'
+  pick "$L" "alpha"; pick "$L" "Alpha"
+)"
+ms_want=$'0 M1\n0 M2\n1 \n0 M3\n2 \n0 M4\n1 \n0 M9'
+if [[ "$ms_got" == "$ms_want" ]]; then
+  pass "milestones  exact before case-folded; a tie, an unread page and no match refuse"
+else
+  fail "milestones  gh_tasks_milestone_pick chose wrongly (rc id, one per case):"
+  diff <(printf '%s\n' "$ms_want") <(printf '%s\n' "$ms_got") | sed 's/^/        /'
+fi
+
+# gh_tasks_write_guard is the one thing between a write and the world, so each
+# visibility case is asserted: a field on a private board needs no --public-ok
+# however public the repository, while anything written to the issue does.
+guard_got="$(
+  # shellcheck source=../plugin/bin/lib/gh_tasks_lib.sh
+  . plugin/bin/lib/gh_tasks_lib.sh
+  g() { ( gh_tasks_write_guard "$@" "board 1 under o" ) >/dev/null 2>&1; printf '%s ' "$?"; }
+  #  declared     vis     repo board-public issue field ok
+  g unspecified PUBLIC  o/r false 0 1 0   # field, public repo, private board
+  g unspecified PUBLIC  o/r false 1 0 0   # note on a public repo
+  g unspecified PUBLIC  o/r false 1 1 1   # both, with --public-ok
+  g unspecified PRIVATE o/r true  0 1 0   # field on a public board
+  g unspecified PRIVATE o/r true  0 1 1   # same, with --public-ok
+  g private     PUBLIC  o/r false 0 1 0   # declared private, really public
+  g unspecified PRIVATE o/r false 1 1 0   # private everywhere
+)"
+if [[ "$guard_got" == "0 78 0 78 0 78 0 " ]]; then
+  pass "write guard  a field is as public as the board, an issue write as its repository"
+else
+  fail "write guard  gh_tasks_write_guard decided wrongly; exits were: $guard_got"
+  echo "        expected: 0 78 0 78 0 78 0"
+fi
+
+# A board's Auto-close workflow turns a Status change into a close, which is as
+# public as the issue, so that change must count as writing to the issue. An
+# answer the workflow lookup could not give counts the same way.
+iw_got="$(
+  # shellcheck source=../plugin/bin/lib/gh_tasks_lib.sh
+  . plugin/bin/lib/gh_tasks_lib.sh
+  #               direct status autoclose
+  gh_tasks_issue_write 1 0 false; gh_tasks_issue_write 0 1 false
+  gh_tasks_issue_write 0 1 true;  gh_tasks_issue_write 0 1 unknown
+  gh_tasks_issue_write 0 0 true
+)"
+if [[ "$(printf '%s' "$iw_got" | tr -d '\n')" == "10110" ]]; then
+  pass "auto-close   a Status change on a board that may close counts as an issue write"
+else
+  fail "auto-close   gh_tasks_issue_write decided wrongly: $(printf '%s' "$iw_got" | tr '\n' ' ')(want 1 0 1 1 0)"
+fi
+
+# A name holding a backslash must match itself. awk reads escapes in a -v value,
+# so a matcher passing the name that way compares a different string.
+bs_got="$(
+  # shellcheck source=../plugin/bin/lib/gh_tasks_lib.sh
+  . plugin/bin/lib/gh_tasks_lib.sh
+  R=$'FIELD\tTEXT\tF1\tdir\\name\nOPTION\tF1\tO1\tC:\\temp\nLABEL\tL1\tneeds\\triage'
+  printf '%s|' "$(gh_tasks_field_id "$R" 'dir\name' 2>/dev/null | cut -f1)"
+  printf '%s|' "$(gh_tasks_option_id "$R" F1 'C:\temp' Field 2>/dev/null | cut -f1)"
+  printf '%s' "$(gh_tasks_label_id "$R" 'needs\triage' o/r 2>/dev/null | cut -f1)"
+)"
+if [[ "$bs_got" == "F1|O1|L1" ]]; then
+  pass "backslash   field, option and label names holding a backslash match themselves"
+else
+  fail "backslash   a matcher altered a name holding a backslash: got '$bs_got', want 'F1|O1|L1'"
+fi
+
 # The central invariant of the plugin layout: a SKILL.md must name its scripts
 # by bare name only. `bin/` is on the Bash tool's PATH, so the bare name is what
 # runs and what the permission rules approve; a path-qualified call prompts even
