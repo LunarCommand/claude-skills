@@ -300,13 +300,14 @@ pr_review_post_reply.sh <owner/repo> <pr> <comment_id> "<text>"
 pr_review_resolve_thread.sh <thread_node_id>
 
 # GitHub Project task board. Every one prints JSON and finds the board from the
-# current repository; the six share plugin/bin/lib/gh_tasks_lib.sh.
+# current repository; the seven share plugin/bin/lib/gh_tasks_lib.sh.
 gh_tasks_board.sh                       # the queue, in board order
 gh_tasks_show.sh <issue>                # one task, with its history
 gh_tasks_add.sh --title "..." --field "Area=..."
 gh_tasks_update.sh <issue> --field "Status=In progress"
 gh_tasks_move.sh <issue> --top          # make it the next one
 gh_tasks_close.sh <issue> --reason not-planned
+gh_tasks_field.sh --field "Release" --add-option "..."   # a new value for a field
 
 # Is the toolkit installed and configured? Read-only, exits 0 whatever it finds,
 # and reports rather than refuses when a dependency is missing -- see the

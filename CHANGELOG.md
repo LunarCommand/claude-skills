@@ -32,6 +32,17 @@ This project follows [Keep a Changelog](https://keepachangelog.com/) loosely and
   closed milestone is set with a warning, and a repository that has a milestone
   named "none" has `--milestone none` refused as ambiguous. The milestone is
   settled before anything is written. (#80)
+- **A single-select field can take a new option.** `gh_tasks_field.sh --field
+  "Release" --add-option "next release"` adds one, with `--color` and
+  `--description` when wanted. Before, a value the board did not have stopped
+  the work until someone added it by hand in the board's settings; the refusal
+  from `gh_tasks_add.sh` and `gh_tasks_update.sh` now names the script. GitHub
+  replaces a field's whole option list on every change, so every existing
+  option is sent back with its ID, which keeps the items that hold it, and the
+  list GitHub returns is checked: an existing option that comes back missing or
+  renamed is named, and the script exits 1. An option the field already has,
+  ignoring case, is refused, and one added to a public board needs
+  `--public-ok`. (#86)
 - **A field change on a private board no longer asks for `--public-ok`.**
   `gh_tasks_update.sh` refused every write to an issue in a public repository,
   including a change to board fields alone, which writes nothing to the issue.

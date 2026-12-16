@@ -650,7 +650,8 @@ gh_tasks_field_list() {
 }
 
 # Prints "id<TAB>name" for the named value of a select or iteration field, the
-# name as the board spells it.
+# name as the board spells it. Exits 2 when no value matches, so a caller can
+# tell that from a tie, and 1 for a tie.
 gh_tasks_option_id() {
   local resolved="$1" field="$2" want="$3" label="$4" hit
   # ENVIRON, not -v: awk reads backslash escapes in a -v value, which would
@@ -680,7 +681,7 @@ gh_tasks_option_id() {
         name = $4; for (i = 5; i <= NF; i++) name = name "\t" $i
         printf "      %s\n", name
       }' >&2
-    exit 1
+    exit 2
   fi
   printf '%s' "$hit"
 }
@@ -986,7 +987,7 @@ gh_tasks_real_date() {
 }
 
 gh_tasks_field_value() {
-  local resolved="$1" fid="$2" kind="$3" name="$4" raw="$5" found
+  local resolved="$1" fid="$2" kind="$3" name="$4" raw="$5" found status=0
   GH_TASKS_VALUE_ID="$raw"
   GH_TASKS_VALUE_SHOWN="$raw"
   case "$kind" in
@@ -1002,7 +1003,13 @@ gh_tasks_field_value() {
         exit 1
       fi ;;
     (SINGLE_SELECT|ITERATION)
-      found="$(gh_tasks_option_id "$resolved" "$fid" "$raw" "$name")" || exit $?
+      found="$(gh_tasks_option_id "$resolved" "$fid" "$raw" "$name")" || status=$?
+      if [[ "$status" -ne 0 ]]; then
+        if [[ "$status" -eq 2 && "$kind" == SINGLE_SELECT ]]; then
+          echo "  To add it as a new value: gh_tasks_field.sh --field \"$name\" --add-option \"$raw\"" >&2
+        fi
+        exit 1
+      fi
       # shellcheck disable=SC2034  # both are read by the scripts that source this
       IFS=$'\t' read -r GH_TASKS_VALUE_ID GH_TASKS_VALUE_SHOWN <<<"$found" ;;
     (MULTI_SELECT)
@@ -1036,4 +1043,97 @@ gh_tasks_field_write() {
         projectV2Item { id }
       }
     }" --jq '.data.updateProjectV2ItemFieldValue.projectV2Item.id'
+}
+
+# ---------------------------------------------------------------------------
+# A single-select field's options
+# ---------------------------------------------------------------------------
+#
+# updateProjectV2Field replaces a field's whole option list. An option sent back
+# with its id keeps its identity, and the items holding it keep their value; an
+# option left out is deleted, and every item holding it loses that value. So the
+# options are read with every input field the mutation takes and sent back as
+# GitHub serialised them, never rebuilt from their names.
+GH_TASKS_OPTIONS_SELECTION='... on ProjectV2SingleSelectField { id options { id name color description } }'
+
+# For the field bound to $n: FIELDNODE, empty when there is no such field, then
+# per option an OPTION line in the resolve's shape, free text last, and an
+# OPTJSON line holding the option as one JSON object.
+GH_TASKS_OPTIONS_JQ='
+  "FIELDNODE\t\($n.id // "")",
+  (($n.options // [])[] |
+    "OPTION\t\($n.id)\t\(.id)\t\(.name)",
+    "OPTJSON\t\($n.id)\t\({id, name, color, description} | tojson)")'
+
+# shellcheck disable=SC2034  # read by gh_tasks_field.sh
+GH_TASKS_ADD_OPTION_MUTATION="mutation(\$f: ID!, \$o: [ProjectV2SingleSelectFieldOptionInput!]!) {
+  updateProjectV2Field(input: {fieldId: \$f, singleSelectOptions: \$o}) {
+    projectV2Field { $GH_TASKS_OPTIONS_SELECTION }
+  }
+}"
+
+gh_tasks_field_options() {
+  gh_tasks_api -f f="$1" \
+    -f query="query(\$f: ID!) { node(id: \$f) { $GH_TASKS_OPTIONS_SELECTION } }" \
+    --jq "(.data.node) as \$n | $GH_TASKS_OPTIONS_JQ"
+}
+
+# Prints the spelling of the option on field $2 that is named $3 ignoring case,
+# from the OPTION lines in $1, and returns 1 when there is none.
+gh_tasks_option_taken() {
+  local hit
+  # ENVIRON, not -v, and compared after tolower(), which returns text: a name
+  # holding a backslash or shaped like a number matches only itself.
+  hit="$(printf '%s\n' "$1" | GH_TASKS_WANT="$3" awk -F'\t' -v fid="$2" '
+    BEGIN { want = tolower(ENVIRON["GH_TASKS_WANT"] "") }
+    $1 == "OPTION" && $2 == fid {
+      name = $4; for (i = 5; i <= NF; i++) name = name "\t" $i
+      if (tolower(name) == want) { print name; exit }
+    }')"
+  [[ -n "$hit" ]] || return 1
+  printf '%s' "$hit"
+}
+
+# Prints the request body that adds option $3, coloured $4 and described $5, to
+# field $1: every OPTJSON line for that field in $2, unchanged and in order, then
+# the new option. The body goes to gh_tasks_api --input, since a list of objects
+# cannot travel as -f variables.
+gh_tasks_option_body() {
+  local fid="$1" lines="$2" name="$3" color="$4" desc="$5" opts
+  opts="$(printf '%s\n' "$lines" | awk -F'\t' -v fid="$fid" '
+    $1 == "OPTJSON" && $2 == fid {
+      o = $3; for (i = 4; i <= NF; i++) o = o "\t" $i
+      printf "%s, ", o
+    }')"
+  printf '{"query": %s, "variables": {"f": %s, "o": [%s{"name": %s, "color": %s, "description": %s}]}}' \
+    "$(gh_tasks_json_string "$GH_TASKS_ADD_OPTION_MUTATION")" "$(gh_tasks_json_string "$fid")" \
+    "$opts" "$(gh_tasks_json_string "$name")" "$(gh_tasks_json_string "$color")" \
+    "$(gh_tasks_json_string "$desc")"
+}
+
+# Compares field $1's options before ($2) and after ($3) a change, from their
+# OPTION lines. Prints LOST or RENAMED for an option that did not survive, NEW
+# for each option that appeared, and NONEW when none did; returns 1 when any
+# option was lost or renamed or none appeared.
+gh_tasks_option_check() {
+  { printf '%s\n' "$2" | awk '{ print "B\t" $0 }'
+    printf '%s\n' "$3" | awk '{ print "A\t" $0 }'; } | awk -F'\t' -v fid="$1" '
+    $2 == "OPTION" && $3 == fid {
+      # "" keeps every name text: awk compares number-like strings as numbers,
+      # and 1.1 renamed to 1.10 must not read as unchanged.
+      id = $4 ""; name = $5 ""; for (i = 6; i <= NF; i++) name = name "\t" $i
+      if ($1 == "B") { before[id] = name; bo[++nb] = id }
+      else           { after[id] = name; ao[++na] = id }
+    }
+    END {
+      bad = 0
+      for (i = 1; i <= nb; i++) {
+        id = bo[i]
+        if (!(id in after))             { print "LOST\t" id "\t" before[id]; bad = 1 }
+        else if (after[id] != before[id]) { print "RENAMED\t" id "\t" before[id] "\t" after[id]; bad = 1 }
+      }
+      for (i = 1; i <= na; i++) if (!(ao[i] in before)) { print "NEW\t" ao[i] "\t" after[ao[i]]; nn++ }
+      if (nn == 0) { print "NONEW"; bad = 1 }
+      exit bad
+    }'
 }

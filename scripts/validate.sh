@@ -1239,6 +1239,99 @@ else
   fail "dates       gh_tasks_field_value judged dates wrongly: got '$date_got', want 'nnynyny'"
 fi
 
+# gh_tasks_option_taken decides whether a field already has an option, ignoring
+# case. A miss adds a second bucket a case apart from the first; a false hit
+# refuses a real new one. Another field's options must not count.
+ot_got="$(
+  # shellcheck source=../plugin/bin/lib/gh_tasks_lib.sh
+  . plugin/bin/lib/gh_tasks_lib.sh
+  L=$'OPTION\tF1\tO1\tRelease A\nOPTION\tF1\tO2\t1.10\nOPTION\tF1\tO3\tC:\\temp\nOPTION\tF2\tO4\tOther'
+  t() { local r rc=0; r="$(gh_tasks_option_taken "$L" "$1" "$2")" || rc=$?; printf '%s:%s|' "$rc" "$r"; }
+  t F1 'release a'; t F1 '1.1'; t F1 'c:\TEMP'; t F1 'other'; t F2 'OTHER'; t F1 'New'
+)"
+ot_want='0:Release A|1:|0:C:\temp|1:|0:Other|1:|'
+if [[ "$ot_got" == "$ot_want" ]]; then
+  pass "option taken  an existing option is found ignoring case, on its own field only"
+else
+  fail "option taken  gh_tasks_option_taken decided wrongly: got '$ot_got', want '$ot_want'"
+fi
+
+# The request that adds an option replaces the field's whole list, so it must
+# carry every existing option of that field exactly as read, ids included, in
+# order, with the new one last and its text escaped. An option sent without its
+# id is deleted, and every item holding it loses that value.
+ob_got="$(
+  # shellcheck source=../plugin/bin/lib/gh_tasks_lib.sh
+  . plugin/bin/lib/gh_tasks_lib.sh
+  L=$'FIELDNODE\tF1\nOPTION\tF1\tO1\tRelease A\nOPTJSON\tF1\t{"id":"O1","name":"Release A","color":"GRAY","description":""}\nOPTJSON\tF2\t{"id":"O9","name":"Other","color":"RED","description":""}\nOPTJSON\tF1\t{"id":"O2","name":"a\\tb","color":"PINK","description":"kept \\"as is\\""}'
+  gh_tasks_option_body F1 "$L" 'say "hi" \ there' BLUE $'two\nlines' | python3 -c '
+import json, sys
+b = json.load(sys.stdin)
+q, v = b["query"], b["variables"]
+want = [
+    {"id": "O1", "name": "Release A", "color": "GRAY", "description": ""},
+    {"id": "O2", "name": "a\tb", "color": "PINK", "description": "kept \"as is\""},
+    {"name": "say \"hi\" \\ there", "color": "BLUE", "description": "two\nlines"},
+]
+problems = []
+if v.get("f") != "F1": problems.append("field id %r" % v.get("f"))
+if v.get("o") != want: problems.append("options %r" % v.get("o"))
+if "updateProjectV2Field" not in q or "[ProjectV2SingleSelectFieldOptionInput!]!" not in q:
+    problems.append("query does not take the option list")
+print("; ".join(problems) or "ok")
+' 2>&1
+)"
+if [[ "$ob_got" == "ok" ]]; then
+  pass "option body  every existing option is resent as read, ids included, the new one last"
+else
+  fail "option body  gh_tasks_option_body built the wrong request: $ob_got"
+fi
+
+# After the change, the list GitHub returns is compared with the one read
+# before. A lost or renamed option means items may have lost their value, so it
+# must be reported; 1.1 renamed to 1.10 must not read as unchanged.
+oc_got="$(
+  # shellcheck source=../plugin/bin/lib/gh_tasks_lib.sh
+  . plugin/bin/lib/gh_tasks_lib.sh
+  c() {
+    local r rc=0
+    r="$(gh_tasks_option_check F1 "$1" "$2")" || rc=$?
+    printf '%s %s|' "$rc" "$(printf '%s\n' "$r" | cut -f1 | paste -sd' ' -)"
+  }
+  B=$'OPTION\tF1\tO1\ta\nOPTION\tF1\tO2\tb\nOPTION\tF2\tO8\tz'
+  c "$B" $'OPTION\tF1\tO1\ta\nOPTION\tF1\tO2\tb\nOPTION\tF1\tO3\tc'
+  c "$B" $'OPTION\tF1\tO1\ta\nOPTION\tF1\tO3\tc'
+  c $'OPTION\tF1\tO1\t1.1' $'OPTION\tF1\tO1\t1.10\nOPTION\tF1\tO2\tx'
+  c "$B" $'OPTION\tF1\tO1\ta\nOPTION\tF1\tO2\tb'
+)"
+oc_want='0 NEW|1 LOST NEW|1 RENAMED NEW|1 NONEW|'
+if [[ "$oc_got" == "$oc_want" ]]; then
+  pass "option check  a lost or renamed option, or a missing new one, is reported"
+else
+  fail "option check  gh_tasks_option_check decided wrongly: got '$oc_got', want '$oc_want'"
+fi
+
+# A value a single-select field does not have is refused with a pointer to
+# gh_tasks_field.sh. An iteration's values cannot be added that way, and a value
+# that matched two options is a tie rather than a missing value, so neither
+# gets the pointer.
+oh_got="$(
+  # shellcheck source=../plugin/bin/lib/gh_tasks_lib.sh
+  . plugin/bin/lib/gh_tasks_lib.sh
+  R=$'FIELD\tSINGLE_SELECT\tF1\tRelease\nOPTION\tF1\tO1\tAb\nOPTION\tF1\tO2\taB\nFIELD\tITERATION\tF2\tSprint\nOPTION\tF2\tI1\tOne'
+  h() {
+    local out
+    out="$( ( gh_tasks_field_value "$R" "$1" "$2" Name "$3" ) 2>&1 >/dev/null )" || true
+    if [[ "$out" == *gh_tasks_field.sh* ]]; then printf 'y'; else printf 'n'; fi
+  }
+  h F1 SINGLE_SELECT Nope; h F2 ITERATION Nope; h F1 SINGLE_SELECT ab; h F1 SINGLE_SELECT Ab
+)"
+if [[ "$oh_got" == "ynnn" ]]; then
+  pass "option hint   a value missing from a single-select field points at gh_tasks_field.sh"
+else
+  fail "option hint   the refusal pointed at gh_tasks_field.sh wrongly: got '$oh_got', want 'ynnn'"
+fi
+
 # The central invariant of the plugin layout: a SKILL.md must name its scripts
 # by bare name only. `bin/` is on the Bash tool's PATH, so the bare name is what
 # runs and what the permission rules approve; a path-qualified call prompts even

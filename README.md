@@ -275,12 +275,13 @@ gh_tasks_update.sh 22 --field "Status=In Progress" --note "..."
 gh_tasks_update.sh 22 --title "..." --milestone "v2.0" --note "why it moved"
 gh_tasks_close.sh 22 --reason completed --note "..."
 gh_tasks_move.sh 22 --top
+gh_tasks_field.sh --field "Release" --add-option "next release"
 ```
 
 It finds the board by the link between it and your repository, so there is
-usually nothing to configure. **It reads, adds, updates, closes and reorders**,
-and says plainly what it will not do — reopen a closed task, rewrite a body,
-clear a parent — rather than improvising.
+usually nothing to configure. **It reads, adds, updates, closes and reorders
+tasks, and adds options to a field.** It says plainly what it will not do —
+reopen a closed task, rewrite a body, clear a parent — rather than improvising.
 
 A write into a public repository refuses unless you pass `--public-ok`, since an
 issue is exactly as public as the repository holding it. Board metadata is
@@ -288,7 +289,7 @@ judged by the board instead. A move has no such flag, since reordering
 publishes nothing. A change to board fields alone needs it only when the board
 itself is public, or when it sets Status on an open issue and the board's
 Auto-close workflow is on, or the script cannot tell whether it is, since that
-workflow closes the issue. All four writers take `--dry-run`, which resolves every
+workflow closes the issue. All five writers take `--dry-run`, which resolves every
 name and value and prints what it would send without sending it.
 
 Closing posts its note before it closes, so the reason is in the task's history

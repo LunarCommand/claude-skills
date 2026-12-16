@@ -1,6 +1,6 @@
 ---
 name: gh-tasks
-description: Always use this skill when the user asks about a project's task queue or backlog kept on GitHub — "where are we", "what's next", "what's outstanding", "what's left to do", "what am I blocked on", "what's in progress", "show me the board", "what did we close recently", "status of the queue", "read the task board", "show task 22", "what is issue 14 about" — or asks to change it — "add a task", "put this on the board", "note that for later", "set task 9 to in progress", "mark task 7 done", "close task 7 as not planned", "move this to the top", "make that one next". Use it to read a GitHub Project board whose items are issues, to find which board belongs to the current repository, to read one task in full with its history, and to add, update, close and reorder tasks. Do not use it to triage a repository's inbound issues from other people, and do not use it for pull-request review comments.
+description: Always use this skill when the user asks about a project's task queue or backlog kept on GitHub — "where are we", "what's next", "what's outstanding", "what's left to do", "what am I blocked on", "what's in progress", "show me the board", "what did we close recently", "status of the queue", "read the task board", "show task 22", "what is issue 14 about" — or asks to change it — "add a task", "put this on the board", "note that for later", "set task 9 to in progress", "mark task 7 done", "close task 7 as not planned", "move this to the top", "make that one next", "add a new Release value". Use it to read a GitHub Project board whose items are issues, to find which board belongs to the current repository, to read one task in full with its history, to add, update, close and reorder tasks, and to add an option to a single-select field. Do not use it to triage a repository's inbound issues from other people, and do not use it for pull-request review comments.
 ---
 
 # GitHub task board
@@ -8,8 +8,8 @@ description: Always use this skill when the user asks about a project's task que
 Reads a project's working queue — follow-ups, deferred decisions, the "what's
 next" list — kept as GitHub issues on a GitHub Project.
 
-**It reads, adds, updates, closes and reorders tasks.** What it deliberately
-will not do is listed under Writing; when the user asks for one of those, say so
+**It reads, adds, updates, closes and reorders tasks, and adds an option to a
+single-select field.** What it deliberately will not do is listed under Writing; when the user asks for one of those, say so
 plainly rather than improvising with `gh issue` or `gh api`.
 
 ## Bundled scripts
@@ -29,13 +29,15 @@ directly:
   note first
 - `gh_tasks_move.sh <issue_number>` — move a task within board order, to the
   top or after another task
+- `gh_tasks_field.sh --field "..." --add-option "..."` — add an option to a
+  single-select field, such as a new release bucket
 
 **Invoke each by bare name**, never by a path. A path-qualified call prompts even
 though the script is pre-approved, because the permission rules match the bare
 form.
 
-All six take `--owner <login> --number <N>` to name a board directly, which
-skips discovery. The four writers take `--dry-run`, which resolves everything
+All seven take `--owner <login> --number <N>` to name a board directly, which
+skips discovery. The five writers take `--dry-run`, which resolves everything
 and prints what it would send without sending it. `gh_tasks_board.sh` also takes `--state open|closed|all` (default
 `open`), `--order board|closed`, `--all` to read every page, and `--limit`.
 `gh_tasks_show.sh` takes `--repo` to skip the board lookup and `--comments N`.
@@ -190,6 +192,21 @@ and both tasks must be on the board. It is the one writer with no
 by being reordered. A declared visibility that disagrees with GitHub still
 refuses at 78.
 
+**A new option changes the board's shape**, so it is the user's call too.
+`gh_tasks_field.sh --field "Release" --add-option "next release"` adds one option
+to a single-select field, with `--color` and `--description` when the user names
+them. When `gh_tasks_add.sh` or `gh_tasks_update.sh` refuses a value the field
+does not have, the refusal names this script. Offer it rather than running it:
+the refused value may be a typo, and adding it would turn the typo into a
+bucket. An option the field already has, ignoring case, is refused.
+
+GitHub replaces a field's whole option list on every change. The script sends
+every existing option back with its ID, which is what keeps the items holding
+it, and checks the list GitHub returns. If it exits 1 naming an option that is
+gone or renamed, tell the user: items that held it may have lost their value.
+An option is as public as the board, so on a public board it needs
+`--public-ok`, as a field value does.
+
 **A write that would be world-readable refuses with exit 78 unless
 `--public-ok` is passed.** Anything written to an issue is exactly as public as
 the repository it lives in, and a board field's value is as public as the
@@ -245,7 +262,8 @@ was asked for. `gh_tasks_update.sh` reports the same way when it stops part way.
 
 Not implemented, and worth saying plainly rather than working around: reopening
 a closed task, clearing a parent, multi-select fields, changing a body, moving a
-task to the bottom of the order, and adding an existing issue to the board.
+task to the bottom of the order, adding an existing issue to the board, creating
+a field, and removing, renaming or recolouring an option.
 
 ## Answering "where are we"
 
