@@ -43,7 +43,9 @@ This project follows [Keep a Changelog](https://keepachangelog.com/) loosely and
   checked: an existing option that comes back missing, renamed or recoloured is
   named, and the script exits 1. When the request fails or its answer cannot be
   read, the field is read again and checked the same way, so the script says
-  whether the option was added and whether anything was lost. An option the
+  whether that read shows the option added and anything lost, and names any
+  new option it did not add. A failed request can still be applied after that
+  read, so the message says to retry with `--dry-run` first. An option the
   field already has, ignoring case, is refused, as is a name holding a control
   character, and one added to a public board needs `--public-ok`. (#86)
 - **A name holding a line break can no longer pass for the scripts' own data.**

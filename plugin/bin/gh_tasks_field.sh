@@ -44,6 +44,9 @@ read again and checked the same way. The script exits 1, naming the option, when
   - an existing option is gone: items that held it have lost that value
   - one was renamed, or its colour or description changed: its items keep it
   - the new option is not there: nothing was added
+A new option this run did not add is named as well. A fresh read shows the
+field at that moment, and GitHub may still apply a failed request after it, so
+a retry starts with --dry-run, which refuses an option that now exists.
 Run one at a time. Two runs at once each replace the list, and the later one
 deletes the option the earlier one added; so does any edit to the field's
 options made between this script's read and its write.
@@ -84,6 +87,7 @@ NUMBER=""
 DRY=0
 PUBLIC_OK=0
 PHASE=""
+WHAT=""
 
 # A signal while the update is in flight leaves it unknown whether it landed, and
 # one after it landed leaves the check of the other options unfinished. A dry
@@ -94,10 +98,17 @@ interrupted() {
       echo "Stopped while the update was being sent, so whether '$OPTION' was added," >&2
       echo "  and whether the field's other options are intact, is unknown. Check the" >&2
       echo "  field in the board's settings before changing it again." >&2 ;;
+    (rereading)
+      echo "Stopped while reading the field again after $WHAT, so whether '$OPTION'" >&2
+      echo "  was added, and whether the field's other options are intact, is unknown." >&2
+      echo "  Check the field in the board's settings before changing it again." >&2 ;;
     (checking)
-      echo "Stopped after GitHub took the update, so '$OPTION' was added, but the check" >&2
-      echo "  of the field's other options did not finish. Check the field in the" >&2
-      echo "  board's settings before changing it again." >&2 ;;
+      echo "Stopped while checking the field's options, so whether '$OPTION' was added," >&2
+      echo "  and whether the others are intact, is not confirmed. Check the field in" >&2
+      echo "  the board's settings before changing it again." >&2 ;;
+    (done)
+      echo "Stopped after '$OPTION' was added and the field's other options were" >&2
+      echo "  checked, before the result was printed." >&2 ;;
   esac
   gh_tasks_cleanup
   exit "$1"
@@ -292,6 +303,7 @@ else
   REREAD=0
   if [[ "$STATUS" -ne 0 || "$(gh_tasks_resolved "$AFTER" FIELDNODE)" != "$FID" ]]; then
     REREAD=1
+    PHASE=rereading
     RSTATUS=0
     AFTER="$(gh_tasks_field_options "$FID")" || RSTATUS=$?
     if [[ "$RSTATUS" -ne 0 || "$(gh_tasks_resolved "$AFTER" FIELDNODE)" != "$FID" ]]; then
@@ -302,42 +314,64 @@ else
       echo "  again." >&2
       exit 1
     fi
-  else
-    PHASE=checking
   fi
+  PHASE=checking
 
   CSTATUS=0
   CHECK="$(gh_tasks_option_check "$FID" "$BEFORE" "$AFTER")" || CSTATUS=$?
-  PHASE=""
+  # GitHub's answer holds only the list that was sent, so its one new option is
+  # this run's however GitHub spelled it. A fresh read can also hold an option
+  # someone else added, so there only the name counts.
+  LOOSE=loose
+  if [[ "$REREAD" -eq 1 ]]; then LOOSE=""; fi
+  OURS=""
+  OTHERS=""
+  while IFS=$'\t' read -r kind name; do
+    case "$kind" in
+      (OURS)  OURS="$name" ;;
+      (OTHER) OTHERS="$OTHERS${OTHERS:+, }'$name'" ;;
+    esac
+  done <<<"$(gh_tasks_option_ours "$CHECK" "$OPTION" "$LOOSE")"
+  LATER="GitHub may still apply the request after this, so run again with --dry-run before retrying: it refuses an option that now exists."
   if [[ "$REREAD" -eq 1 && "$CHECK" == NONEW ]]; then
-    echo "Error: $WHAT, and a fresh read of '$CANON' shows it as it was:" >&2
-    echo "  '$OPTION' was not added and nothing else changed." >&2
+    PHASE=""
+    echo "Error: $WHAT, and a fresh read of '$CANON' just now shows it as it was:" >&2
+    echo "  '$OPTION' was not added and nothing else changed. $LATER" >&2
     exit 1
   fi
-  if [[ "$CSTATUS" -ne 0 ]]; then
+  if [[ "$CSTATUS" -ne 0 || -z "$OURS" ]]; then
+    PHASE=""
     if [[ "$REREAD" -eq 1 ]]; then
       echo "Error: $WHAT, and a fresh read of '$CANON' does not show the options it" >&2
       echo "  had plus '$OPTION':" >&2
     else
       echo "Error: the options GitHub returned for '$CANON' are not the ones it had plus '$OPTION':" >&2
     fi
-    while IFS=$'\t' read -r kind _ old new; do
+    old=""
+    while IFS=$'\t' read -r kind _ name; do
       case "$kind" in
-        (LOST)    echo "  '$old' is gone, so items that held it have lost that value." >&2 ;;
-        (RENAMED) echo "  '$old' now reads '$new'; its items keep it." >&2 ;;
-        (CHANGED) echo "  '$old' kept its name, but its colour or description changed." >&2 ;;
-        (NONEW)   echo "  '$OPTION' is not among them, so it was not added." >&2 ;;
+        (LOST)      echo "  '$name' is gone, so items that held it have lost that value." >&2 ;;
+        (RENAMED)   old="$name" ;;
+        (RENAMEDTO) echo "  '$old' now reads '$name'; its items keep it." >&2 ;;
+        (CHANGED)   echo "  '$name' kept its name, but its colour or description changed." >&2 ;;
       esac
     done <<<"$CHECK"
+    if [[ -z "$OURS" ]]; then
+      echo "  '$OPTION' is not among them, so it was not added." >&2
+      if [[ "$REREAD" -eq 1 ]]; then echo "  $LATER" >&2; fi
+    fi
+    if [[ -n "$OTHERS" ]]; then echo "  $OTHERS appeared, which this run did not add." >&2; fi
     echo "  Check the field in the board's settings before changing it again." >&2
     exit 1
   fi
+  PHASE="done"
   if [[ "$REREAD" -eq 1 ]]; then
     add_warning "$WHAT, but a fresh read of the field shows '$OPTION' added and the other options as they were"
   fi
-  while IFS=$'\t' read -r kind _ old; do
-    if [[ "$kind" == NEW ]]; then SHOWN="$old"; break; fi
-  done <<<"$CHECK"
+  if [[ -n "$OTHERS" ]]; then
+    add_warning "$OTHERS also appeared on the field, which this run did not add"
+  fi
+  SHOWN="$OURS"
   if [[ "$SHOWN" != "$OPTION" ]]; then
     add_warning "GitHub stored the option as '$SHOWN'"
   fi
@@ -358,3 +392,4 @@ printf '  "%s": [{"option": %s, "color": "%s", "description": %s}],\n' \
 printf '  "options": [%s],\n' "$NAMES"
 printf '  "warnings": [%s]\n' "$WARNINGS"
 printf '}\n'
+PHASE=""

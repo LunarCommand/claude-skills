@@ -1013,7 +1013,12 @@ gh_tasks_option_name_fault() {
 # left to discovery, which repeats from the same repository and keeps the
 # declared-visibility check that naming the board skips.
 gh_tasks_option_hint() {
-  local cmd
+  local cmd w flagish='^-(h|-[A-Za-z][A-Za-z-]*)$'
+  # gh_tasks_field.sh reads -h and --help anywhere as a request for help, and its
+  # own flags as flags, so a word shaped like either would not be added.
+  for w in "$1" "$2"; do
+    if [[ "$w" =~ $flagish ]]; then return 0; fi
+  done
   cmd="gh_tasks_field.sh --field $(gh_tasks_shell_quote "$1") --add-option $(gh_tasks_shell_quote "$2")"
   if [[ -n "$3" ]]; then cmd="$cmd --repo $(gh_tasks_shell_quote "$3")"; fi
   if [[ "$6" == explicit && -n "$4" ]]; then
@@ -1153,9 +1158,11 @@ gh_tasks_option_body() {
 }
 
 # Compares field $1's options before ($2) and after ($3) a change. Prints LOST,
-# RENAMED, or CHANGED (same name, another colour or description) for an existing
-# option that did not come back as it was, NEW for each option that appeared,
-# and NONEW when none did; returns 1 for any of those but NEW.
+# RENAMED then RENAMEDTO, or CHANGED (same name, another colour or description)
+# for an existing option that did not come back as it was, NEW for each option
+# that appeared, and NONEW when none did; returns 1 for any of those but NEW.
+# Each line is the tag, the option's id and one name, so a name holding a tab
+# is the rest of its line.
 gh_tasks_option_check() {
   { printf '%s\n' "$2" | awk '{ print "B\t" $0 }'
     printf '%s\n' "$3" | awk '{ print "A\t" $0 }'; } | awk -F'\t' -v fid="$1" '
@@ -1175,11 +1182,27 @@ gh_tasks_option_check() {
       for (i = 1; i <= nb; i++) {
         id = bo[i]
         if (!(id in after))             { print "LOST\t" id "\t" before[id]; bad = 1 }
-        else if (after[id] != before[id]) { print "RENAMED\t" id "\t" before[id] "\t" after[id]; bad = 1 }
+        else if (after[id] != before[id]) { print "RENAMED\t" id "\t" before[id]; print "RENAMEDTO\t" id "\t" after[id]; bad = 1 }
         else if ((id in bj) && (id in aj) && aj[id] != bj[id]) { print "CHANGED\t" id "\t" before[id]; bad = 1 }
       }
       for (i = 1; i <= na; i++) if (!(ao[i] in before)) { print "NEW\t" ao[i] "\t" after[ao[i]]; nn++ }
       if (nn == 0) { print "NONEW"; bad = 1 }
       exit bad
+    }'
+}
+
+# Picks the option this run added from gh_tasks_option_check's output $1: the new
+# one named $2 exactly, else ignoring case, else, when $3 is "loose", the first
+# new one. Prints it as OURS and every other new option as OTHER.
+gh_tasks_option_ours() {
+  printf '%s\n' "$1" | GH_TASKS_WANT="$2" awk -F'\t' -v loose="${3:-}" '
+    BEGIN { want = ENVIRON["GH_TASKS_WANT"] "" }
+    $1 == "NEW" { n++; name[n] = $3 ""; for (i = 4; i <= NF; i++) name[n] = name[n] "\t" $i }
+    END {
+      for (i = 1; i <= n && !ours; i++) if (name[i] == want) ours = i
+      for (i = 1; i <= n && !ours; i++) if (tolower(name[i]) == tolower(want)) ours = i
+      if (!ours && loose == "loose" && n > 0) ours = 1
+      if (ours) print "OURS\t" name[ours]
+      for (i = 1; i <= n; i++) if (i != ours) print "OTHER\t" name[i]
     }'
 }

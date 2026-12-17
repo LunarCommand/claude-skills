@@ -1289,8 +1289,9 @@ fi
 
 # After the change, the list GitHub returns is compared with the one read
 # before. A lost option means items have lost their value, so it must be
-# reported, as must a rename (1.1 to 1.10 must not read as unchanged) and an
-# option whose colour or description changed. The fifth case has identical
+# reported, as must a rename (1.1 to 1.10 must not read as unchanged), given
+# as two lines so each name ends its own, and an option whose colour or
+# description changed. The fifth case has identical
 # records, so the sixth's CHANGED comes from the difference, not from the
 # records being there at all.
 oc_got="$(
@@ -1310,11 +1311,37 @@ oc_got="$(
   c "$J" "$J"$'\nOPTION\tF1\tO3\tc'
   c "$J" $'OPTION\tF1\tO1\ta\nOPTJSON\tF1\tO1\t{"color":"BLUE","id":"O1","name":"a"}\nOPTION\tF1\tO3\tc'
 )"
-oc_want='0 NEW|1 LOST NEW|1 RENAMED NEW|1 NONEW|0 NEW|1 CHANGED NEW|'
+oc_want='0 NEW|1 LOST NEW|1 RENAMED RENAMEDTO NEW|1 NONEW|0 NEW|1 CHANGED NEW|'
 if [[ "$oc_got" == "$oc_want" ]]; then
   pass "option check  a lost, renamed or recoloured option, or a missing new one, is reported"
 else
   fail "option check  gh_tasks_option_check decided wrongly: got '$oc_got', want '$oc_want'"
+fi
+
+# Which new option is this run's: by name, exactly and then ignoring case, so an
+# option someone else added while a failed request was re-read is not taken for
+# it. Only GitHub's own answer, which holds just what was sent, is loose and
+# falls back to its one new option. 1.10 is not 1.1.
+oo_got="$(
+  # shellcheck source=../plugin/bin/lib/gh_tasks_lib.sh
+  . plugin/bin/lib/gh_tasks_lib.sh
+  o() {
+    local r
+    r="$(gh_tasks_option_ours "$1" "$2" "${3:-}" | tr '\t' ':' | paste -sd'|' -)"
+    printf '%s ' "${r:--}"
+  }
+  o $'NEW\tN9\tHotfix\nNEW\tN1\tv2' v2
+  o $'NEW\tN1\tV2' v2
+  o $'NEW\tN1\tv-2' v2 loose
+  o $'NEW\tN1\tv-2' v2
+  o $'NEW\tN1\t1.10' 1.1
+  o NONEW v2 loose
+)"
+oo_want='OURS:v2|OTHER:Hotfix OURS:V2 OURS:v-2 OTHER:v-2 OTHER:1.10 - '
+if [[ "$oo_got" == "$oo_want" ]]; then
+  pass "option ours   the new option is matched by name; only GitHub's answer falls back to its one"
+else
+  fail "option ours   gh_tasks_option_ours picked wrongly: got '$oo_got', want '$oo_want'"
 fi
 
 # A value a single-select field does not have is refused with the command that
@@ -1325,7 +1352,8 @@ fi
 # naming it skips the declared-visibility check discovery makes. An iteration
 # takes no new values, a value matching two options is a tie rather than a
 # missing value, and a value gh_tasks_field.sh refuses would only be refused
-# again, so none of those gets the command.
+# again, as would a field or value shaped like one of its flags or --help, so
+# none of those gets the command.
 oh_v=$'it\'s "$(exit 7)" `false` \\ z'
 oh_got="$(
   # shellcheck source=../plugin/bin/lib/gh_tasks_lib.sh
@@ -1345,6 +1373,8 @@ oh_got="$(
   h F1 SINGLE_SELECT Release ab o/r acme 5 link
   h F1 SINGLE_SELECT Release ' x' o/r acme 5 link
   h F1 SINGLE_SELECT Release $'x\ty' o/r acme 5 link
+  h F1 SINGLE_SELECT Release --help o/r acme 5 link
+  h F1 SINGLE_SELECT --dry-run x o/r acme 5 link
 )"
 oh_got="$(printf '%s\n' "$oh_got" | OH_V="$oh_v" python3 -c '
 import os, shlex, sys
@@ -1353,7 +1383,7 @@ base = ["gh_tasks_field.sh", "--field"]
 want = [
     base + ["Rel" + chr(39) + "ease", "--add-option", v, "--repo", "o/r"],
     base + ["Release", "--add-option", v, "--repo", "o/r", "--owner", "acme", "--number", "5"],
-    "-", "-", "-", "-",
+    "-", "-", "-", "-", "-", "-",
 ]
 got = [l if l == "-" else shlex.split(l) for l in sys.stdin.read().splitlines()]
 print("ok" if got == want else "got %r" % got)
@@ -1365,12 +1395,24 @@ else
 fi
 
 # A name holding a line break would start a tagged line of its own, so every
-# name the scripts put on one is passed through gsub or tojson first. The scan
-# reads each jq \( ) interpolation to its matching paren, since one can nest
-# a select( ); its canary proves it still sees a raw name.
+# .name or .title put into a jq string must end in the line-break gsub or in
+# tojson. The scan reads each \( ) interpolation to its matching paren, since
+# one can nest a select( ), and flags a name joined on with + as well. It checks
+# those two forms only, one line at a time. The canary is scanned in the same
+# run: its first three lines must be flagged and its last two must not, and an
+# awk that cannot read a file fails the check instead of finding nothing.
 ln_scan() {
   awk '
+    BEGIN { safe = "| gsub(\"[\\r\\n]\"; \"\\ufffd\")" }
+    function unsafe(body,   t) {
+      if (body !~ /\.(name|title)([^A-Za-z_]|$)/) return 0
+      t = body; sub(/[ \t]+$/, "", t)
+      if (t ~ /[|][ \t]*tojson$/) return 0
+      if (length(t) >= length(safe) && substr(t, length(t) - length(safe) + 1) == safe) return 0
+      return 1
+    }
     {
+      if ($0 ~ /\+[ \t]*(\$[A-Za-z_]+)?\.(name|title)([^A-Za-z_]|$)/) print FILENAME ":" FNR ": " $0
       rest = $0
       while ((i = index(rest, "\\(")) > 0) {
         rest = substr(rest, i + 2); depth = 1; body = ""
@@ -1380,24 +1422,32 @@ ln_scan() {
           else if (c == ")") depth--
           if (depth > 0) body = body c
         }
-        if (body ~ /\.(name|title)([^A-Za-z_]|$)/ && body !~ /gsub\(|tojson/) {
-          print FILENAME ":" FNR ": " body; found = 1
-        }
+        if (unsafe(body)) print FILENAME ":" FNR ": " body
       }
-    }
-    END { exit !found }' "$@"
+    }' "$@"
 }
 ln_tmp=$(mktemp -d "${TMPDIR:-/tmp}/validate-lines.XXXXXX") \
   || { echo "validate.sh: cannot create a temporary directory under ${TMPDIR:-/tmp}" >&2; exit 1; }
-printf '%s\n' '"LABEL\t\(.id)\t\(.name)"' > "$ln_tmp/canary.sh"
-if ! ln_scan "$ln_tmp/canary.sh" >/dev/null; then
-  fail "line-safe    the scan missed its canary, a raw \\(.name), so it is not live"
-elif ln_raw="$(ln_scan plugin/bin/*.sh plugin/bin/lib/*.sh)"; then
-  fail "line-safe    a name reaches a tagged line with its line breaks intact: $ln_raw"
-else
-  pass "line-safe    every name on a tagged line has its line breaks replaced"
-fi
+printf '%s\n' \
+  '"LABEL\t\(.id)\t\(.name)"' \
+  '"ITEM\t" + .title' \
+  '"OPTION\t\(.name | gsub("a"; "b"))"' \
+  '"OPTION\t\(.name | gsub("[\r\n]"; "\ufffd"))"' \
+  '"TITLE\t\($p.title | tojson)"' > "$ln_tmp/canary.sh"
+ln_rc=0
+ln_out="$(ln_scan "$ln_tmp/canary.sh" plugin/bin/*.sh plugin/bin/lib/*.sh)" || ln_rc=$?
+ln_canary="$(printf '%s\n' "$ln_out" | grep -F "$ln_tmp/canary.sh:" | cut -d: -f2 | paste -sd' ' -)"
+ln_raw="$(printf '%s\n' "$ln_out" | grep -vF "$ln_tmp/canary.sh:")"
 rm -rf "$ln_tmp"
+if [[ "$ln_rc" -ne 0 ]]; then
+  fail "line-safe    the scan could not read every file (awk exit $ln_rc), so it checked nothing"
+elif [[ "$ln_canary" != "1 2 3" ]]; then
+  fail "line-safe    the canary flagged lines '$ln_canary', want '1 2 3', so the scan is not live"
+elif [[ -n "$ln_raw" ]]; then
+  fail "line-safe    a name reaches a jq string with its line breaks intact: $ln_raw"
+else
+  pass "line-safe    every \\( ) or + of a .name or .title has its line breaks replaced"
+fi
 
 # What gh_tasks_field.sh refuses as an option name, and what the hint above
 # stays silent for. A tab or \001 is a control character, which
@@ -1444,6 +1494,148 @@ if [[ "$fr_got" == "$fr_want" ]]; then
   pass "field input  a bad colour, option name or description refuses before gh is called"
 else
   fail "field input  gh_tasks_field.sh judged its input wrongly: got '$fr_got', want '$fr_want'"
+fi
+
+# gh_tasks_field.sh after the send, against a stub gh that answers each call
+# from a fixture through the script's own --jq, so the tagged lines are the real
+# ones and a drift in their columns breaks a case. Each case gives the exit code
+# and what must be printed. A failed or unreadable request is followed by a
+# fresh read; an option someone else added must not pass for this run's; a name
+# holding a tab is named whole; a signal names the step it stopped. The clean
+# case also checks the request carried every option as read, ids included.
+if ! command -v jq >/dev/null 2>&1; then
+  warn "field send   skipped: jq is not installed, and the stub gh needs it to apply the script's --jq"
+else
+  fs_tmp=$(mktemp -d "${TMPDIR:-/tmp}/validate-send.XXXXXX") \
+    || { echo "validate.sh: cannot create a temporary directory under ${TMPDIR:-/tmp}" >&2; exit 1; }
+  cat > "$fs_tmp/send.py" <<'SEND_PY'
+import json, os, subprocess, sys
+
+tmp = sys.argv[1]
+stub = os.path.join(tmp, "bin")
+os.mkdir(stub)
+GH = r"""#!/usr/bin/env bash
+# A resolve, a node read or a send, counted per kind and answered from that
+# turn of the case: .kill signals the script, .fail refuses, .json answers.
+d="$FS_CASE"
+expr=""
+input=0
+query=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    (--jq) expr="$2"; shift 2 ;;
+    (--input) input=1; shift 2 ;;
+    (-f|-F) case "$2" in (query=*) query="${2#query=}" ;; esac; shift 2 ;;
+    (*) shift ;;
+  esac
+done
+if [ "$input" = 1 ]; then
+  kind=send
+  cat > "$d/sent.json"
+else
+  case "$query" in (*"node(id:"*) kind=node ;; (*) kind=resolve ;; esac
+fi
+n=$(( $(cat "$d/$kind.count" 2>/dev/null || echo 0) + 1 ))
+echo "$n" > "$d/$kind.count"
+f="$d/$kind.$n"
+if [ -e "$f.kill" ]; then
+  i=0
+  while [ ! -s "$d/pid" ] && [ "$i" -lt 10 ]; do sleep 1; i=$((i + 1)); done
+  kill -TERM "$(cat "$d/pid")"
+fi
+if [ -e "$f.fail" ]; then echo "gh: HTTP 502 (stub)" >&2; exit 1; fi
+if [ -e "$f.json" ]; then exec jq -r "$expr" "$f.json"; fi
+exit 0
+"""
+with open(os.path.join(stub, "gh"), "w") as fh:
+    fh.write(GH)
+os.chmod(os.path.join(stub, "gh"), 0o755)
+
+def opt(i, n, c="GRAY", d=""):
+    return {"id": i, "name": n, "color": c, "description": d}
+
+A, B, Q = opt("O1", "a"), opt("O2", "b", "BLUE", "kept"), opt("O3", "Q3\tshipped", "GREEN")
+BEFORE = [A, B, Q]
+OURS, HOT = opt("N1", "v2"), opt("N9", "Hotfix", "RED")
+
+def field(o):
+    return {"id": "F1", "options": o}
+
+def node(o):
+    return {"data": {"node": field(o)}}
+
+def sent(o):
+    return {"data": {"updateProjectV2Field": {"projectV2Field": field(o)}}}
+
+RESOLVE = {"data": {
+    "repositoryOwner": {"projectV2": {
+        "id": "P1", "number": 5, "title": "Board", "url": "https://example.invalid/board",
+        "public": False, "fields": {"totalCount": 1, "nodes": [{
+            "id": "F1", "name": "Release", "dataType": "SINGLE_SELECT",
+            "options": [{"id": o["id"], "name": o["name"]} for o in BEFORE]}]}}},
+    "repository": {"id": "R1", "nameWithOwner": "o/r", "visibility": "PRIVATE",
+                   "hasIssuesEnabled": True, "labels": {"totalCount": 0, "nodes": []}}}}
+
+LATER = "GitHub may still apply the request after this"
+CASES = [
+    ("clean", {"send.1.json": sent(BEFORE + [OURS])}, 0, ['"option": "v2"', '"warnings": []']),
+    ("refused", {"send.1.fail": "", "node.2.json": node(BEFORE)}, 1,
+     ["v2' was not added and nothing else changed", LATER]),
+    ("landed", {"send.1.fail": "", "node.2.json": node(BEFORE + [OURS])}, 0,
+     ["the update failed, but a fresh read", '"option": "v2"']),
+    ("unreadable", {"node.2.json": node(BEFORE + [OURS])}, 0, ["could not be read, but a fresh read"]),
+    ("unknown", {"send.1.fail": "", "node.2.fail": ""}, 1, ["could not be read afterwards"]),
+    ("lost", {"send.1.json": sent([A, B, OURS])}, 1, ["Q3\tshipped' is gone"]),
+    ("renamed", {"send.1.json": sent([A, B, opt("O3", "Q3\tdone", "GREEN"), OURS])}, 1,
+     ["Q3\tshipped' now reads 'Q3\tdone"]),
+    ("changed", {"send.1.json": sent([A, opt("O2", "b", "RED", "kept"), Q, OURS])}, 1,
+     ["b' kept its name, but its colour"]),
+    ("foreign", {"send.1.fail": "", "node.2.json": node(BEFORE + [HOT])}, 1,
+     ["v2' is not among them", "Hotfix' appeared, which this run did not add", LATER]),
+    ("both", {"send.1.fail": "", "node.2.json": node(BEFORE + [HOT, OURS])}, 0,
+     ['"option": "v2"', "Hotfix' also appeared"]),
+    ("respelt", {"send.1.json": sent(BEFORE + [opt("N1", "v-2")])}, 0,
+     ["GitHub stored the option as 'v-2"]),
+    ("stop-send", {"send.1.kill": ""}, 143, ["Stopped while the update was being sent"]),
+    ("stop-reread", {"send.1.fail": "", "node.2.kill": "", "node.2.json": node(BEFORE)}, 143,
+     ["Stopped while reading the field again after the update failed"]),
+]
+
+bad = []
+for name, files, want_rc, says in CASES:
+    d = os.path.join(tmp, name)
+    os.mkdir(d)
+    files = dict(files, **{"resolve.1.json": RESOLVE, "node.1.json": node(BEFORE)})
+    for fn, body in files.items():
+        with open(os.path.join(d, fn), "w") as fh:
+            fh.write(body if isinstance(body, str) else json.dumps(body))
+    env = dict(os.environ, PATH=stub + os.pathsep + os.environ["PATH"], HOME=d, FS_CASE=d)
+    p = subprocess.Popen(
+        ["plugin/bin/gh_tasks_field.sh", "--field", "Release", "--add-option", "v2",
+         "--repo", "o/r", "--owner", "acme", "--number", "5"],
+        env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+    with open(os.path.join(d, "pid"), "w") as fh:
+        fh.write(str(p.pid))
+    out, err = p.communicate()
+    if p.returncode != want_rc:
+        bad.append("%s: exit %s, want %s: %s" % (name, p.returncode, want_rc, err.strip()))
+    for say in says:
+        if say not in out + err:
+            bad.append("%s: never says %r" % (name, say))
+    if name == "clean":
+        b = json.load(open(os.path.join(d, "sent.json")))["variables"]
+        want = BEFORE + [{"name": "v2", "color": "GRAY", "description": ""}]
+        if b.get("f") != "F1" or b.get("o") != want:
+            bad.append("clean: the request carried %r" % b)
+print("; ".join(bad) or "ok")
+SEND_PY
+  fs_got="$(python3 "$fs_tmp/send.py" "$fs_tmp" 2>&1)"
+  rm -rf "$fs_tmp"
+  if [[ "$fs_got" == ok ]]; then
+    pass "field send   a failed, unreadable, partial or interrupted update is reported as what it was"
+  else
+    fail "field send   gh_tasks_field.sh misreported an update: $fs_got"
+  fi
 fi
 
 # The central invariant of the plugin layout: a SKILL.md must name its scripts

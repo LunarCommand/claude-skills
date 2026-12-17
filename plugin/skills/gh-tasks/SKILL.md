@@ -214,9 +214,14 @@ the user:
 - an option that is **gone**: items that held it have lost that value
 - an option **renamed**, or whose colour or description **changed**: its items
   keep it, but it no longer reads as it did
-- the new option **not among them**: nothing was added
+- the new option **not among them**: nothing was added, as far as that read
+  shows. GitHub may still apply a failed request after it, so a retry starts
+  with `--dry-run`, which refuses an option that now exists
 - the field **could not be read** afterwards: the outcome is unknown, and the
   board's settings are the only check
+
+A new option the run did not add is named too, as part of the error or as a
+warning: someone else changed the field at the same time.
 
 An option is as public as the board, so on a public board it needs
 `--public-ok`, as a field value does.
