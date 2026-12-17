@@ -24,22 +24,29 @@ Options:
   --description "..."    its description (default: none)
   --repo owner/name      the repository the board is found for (default: the
                          current one)
-  --owner login          board owner, skipping discovery
+  --owner login          board owner, skipping discovery; the repository is
+                         still read, from --repo or the current one
   --number N             board number, skipping discovery
   --dry-run              resolve and print what would be sent, writing nothing
   --public-ok            permit adding an option to a PUBLIC board
   -h, --help             this text
 
 An option the field already has, matched ignoring case, is refused. So is a
-blank name, one on more than one line, and one that starts or ends with a
-space.
+blank name, one on more than one line, one holding a control character such as
+a tab, and one that starts or ends with a space. A description may hold tabs and
+line breaks, and no other control character.
 
 GitHub replaces a field's whole option list whenever it changes. Every existing
 option is sent back with its ID, colour and description, which is what keeps the
 items holding it, and the list GitHub returns is checked against the one read
-before. An existing option that comes back missing or renamed is named and the
-script exits 1: items that held it may have lost their value. An edit someone
-else makes to the field's options between the read and the write is lost.
+before. When the request fails, or GitHub's answer cannot be read, the field is
+read again and checked the same way. The script exits 1, naming the option, when:
+  - an existing option is gone: items that held it have lost that value
+  - one was renamed, or its colour or description changed: its items keep it
+  - the new option is not there: nothing was added
+Run one at a time. Two runs at once each replace the list, and the later one
+deletes the option the earlier one added; so does any edit to the field's
+options made between this script's read and its write.
 
 An option is as public as the board: one added to a PUBLIC board is
 world-readable, so that needs --public-ok, and a private board does not,
@@ -76,15 +83,22 @@ LOGIN=""
 NUMBER=""
 DRY=0
 PUBLIC_OK=0
-SENDING=0
+PHASE=""
 
-# A signal while the update is in flight leaves it unknown whether it landed.
+# A signal while the update is in flight leaves it unknown whether it landed, and
+# one after it landed leaves the check of the other options unfinished. A dry
+# run cannot settle either, since it cannot see an option that went missing.
 interrupted() {
-  if [[ "$SENDING" -eq 1 ]]; then
-    echo "Stopped while the update was being sent, so whether '$OPTION' was added is" >&2
-    echo "  unknown. Run the same command with --dry-run: it refuses an option that" >&2
-    echo "  now exists." >&2
-  fi
+  case "$PHASE" in
+    (sending)
+      echo "Stopped while the update was being sent, so whether '$OPTION' was added," >&2
+      echo "  and whether the field's other options are intact, is unknown. Check the" >&2
+      echo "  field in the board's settings before changing it again." >&2 ;;
+    (checking)
+      echo "Stopped after GitHub took the update, so '$OPTION' was added, but the check" >&2
+      echo "  of the field's other options did not finish. Check the field in the" >&2
+      echo "  board's settings before changing it again." >&2 ;;
+  esac
   gh_tasks_cleanup
   exit "$1"
 }
@@ -119,25 +133,39 @@ if [[ "$HAVE_OPTION" -eq 0 ]]; then
   echo "Error: --add-option is required: name the option to add." >&2
   exit 1
 fi
-if [[ -z "${OPTION//[[:space:]]/}" ]]; then
-  echo "Error: --add-option is blank. Nothing was written." >&2
-  exit 1
-fi
-if [[ "$OPTION" == *$'\n'* || "$OPTION" == *$'\r'* ]]; then
-  echo "Error: --add-option spans more than one line; an option is one line." >&2
-  echo "  Nothing was written." >&2
-  exit 1
-fi
-if [[ "$OPTION" =~ ^[[:space:]] || "$OPTION" =~ [[:space:]]$ ]]; then
-  echo "Error: --add-option starts or ends with a space, which would make it hard" >&2
-  echo "  to name later. Nothing was written." >&2
+case "$(gh_tasks_option_name_fault "$OPTION")" in
+  (blank)
+    echo "Error: --add-option is blank. Nothing was written." >&2
+    exit 1 ;;
+  (lines)
+    echo "Error: --add-option spans more than one line; an option is one line." >&2
+    echo "  Nothing was written." >&2
+    exit 1 ;;
+  (control)
+    echo "Error: --add-option holds a control character, such as a tab; an option" >&2
+    echo "  name is plain text. Nothing was written." >&2
+    exit 1 ;;
+  (edges)
+    echo "Error: --add-option starts or ends with a space, which would make it hard" >&2
+    echo "  to name later. Nothing was written." >&2
+    exit 1 ;;
+esac
+# gh_tasks_json_string drops these, so the description sent would not be the
+# one given.
+if [[ "$(printf '%s.' "$DESC" | tr -d '\001-\010\013\014\016-\037\177')" != "$DESC." ]]; then
+  echo "Error: --description holds a control character other than a tab or a line" >&2
+  echo "  break. Nothing was written." >&2
   exit 1
 fi
 COLOR="$(printf '%s' "$COLOR" | tr '[:lower:]' '[:upper:]')"
-case " $COLORS " in
-  (*" $COLOR "*) ;;
-  (*) echo "Error: --color must be one of: $COLORS" >&2; exit 1 ;;
-esac
+COLOR_OK=0
+for c in $COLORS; do
+  if [[ "$COLOR" == "$c" ]]; then COLOR_OK=1; fi
+done
+if [[ "$COLOR_OK" -eq 0 ]]; then
+  echo "Error: --color must be one of: $COLORS" >&2
+  exit 1
+fi
 if { [[ -n "$LOGIN" ]] && [[ -z "$NUMBER" ]]; } || { [[ -z "$LOGIN" ]] && [[ -n "$NUMBER" ]]; }; then
   echo "Error: --owner and --number go together." >&2
   exit 1
@@ -203,8 +231,10 @@ case "$KIND" in
     exit 1 ;;
 esac
 
+# Every later step keeps only the lines for $FID, so a read of any other node
+# would send a list holding no existing option, and GitHub would delete them all.
 BEFORE="$(gh_tasks_field_options "$FID")" || exit $?
-if [[ -z "$(gh_tasks_resolved "$BEFORE" FIELDNODE)" ]]; then
+if [[ "$(gh_tasks_resolved "$BEFORE" FIELDNODE)" != "$FID" ]]; then
   echo "Error: field '$CANON' could not be read from board $NUMBER under $LOGIN." >&2
   echo "  It may have been deleted since the board was read. Nothing was written." >&2
   exit 1
@@ -250,41 +280,65 @@ if [[ "$DRY" -eq 1 ]]; then
   NAMES="$NAMES${NAMES:+, }$(gh_tasks_json_string "$OPTION")"
 else
   STATUS=0
-  SENDING=1
+  PHASE=sending
   AFTER="$(gh_tasks_api --input - \
     --jq "(.data.updateProjectV2Field.projectV2Field) as \$n | $GH_TASKS_OPTIONS_JQ" <<<"$BODY")" || STATUS=$?
-  SENDING=0
-  if [[ "$STATUS" -ne 0 ]]; then
-    if [[ "$STATUS" -ne 77 ]]; then
-      echo "  Whether '$OPTION' was added is unknown if the request reached GitHub." >&2
-      echo "  Run the same command with --dry-run: it refuses an option that now exists." >&2
+  if [[ "$STATUS" -eq 77 ]]; then PHASE=""; exit 77; fi
+  WHAT="the update failed"
+  if [[ "$STATUS" -eq 0 ]]; then WHAT="GitHub's answer to the update could not be read"; fi
+
+  # A failed request may still have landed, and GitHub applies the replace whole,
+  # so the field is read as it now stands and checked like an answer would be.
+  REREAD=0
+  if [[ "$STATUS" -ne 0 || "$(gh_tasks_resolved "$AFTER" FIELDNODE)" != "$FID" ]]; then
+    REREAD=1
+    RSTATUS=0
+    AFTER="$(gh_tasks_field_options "$FID")" || RSTATUS=$?
+    if [[ "$RSTATUS" -ne 0 || "$(gh_tasks_resolved "$AFTER" FIELDNODE)" != "$FID" ]]; then
+      PHASE=""
+      echo "Error: $WHAT, and the field could not be read afterwards, so whether" >&2
+      echo "  '$OPTION' was added, and whether the field's other options are intact," >&2
+      echo "  is unknown. Check '$CANON' in the board's settings before changing it" >&2
+      echo "  again." >&2
+      exit 1
     fi
-    exit "$STATUS"
+  else
+    PHASE=checking
   fi
 
   CSTATUS=0
   CHECK="$(gh_tasks_option_check "$FID" "$BEFORE" "$AFTER")" || CSTATUS=$?
+  PHASE=""
+  if [[ "$REREAD" -eq 1 && "$CHECK" == NONEW ]]; then
+    echo "Error: $WHAT, and a fresh read of '$CANON' shows it as it was:" >&2
+    echo "  '$OPTION' was not added and nothing else changed." >&2
+    exit 1
+  fi
   if [[ "$CSTATUS" -ne 0 ]]; then
-    echo "Error: the options GitHub returned for '$CANON' are not the ones it had plus '$OPTION':" >&2
+    if [[ "$REREAD" -eq 1 ]]; then
+      echo "Error: $WHAT, and a fresh read of '$CANON' does not show the options it" >&2
+      echo "  had plus '$OPTION':" >&2
+    else
+      echo "Error: the options GitHub returned for '$CANON' are not the ones it had plus '$OPTION':" >&2
+    fi
     while IFS=$'\t' read -r kind _ old new; do
       case "$kind" in
         (LOST)    echo "  '$old' is gone, so items that held it have lost that value." >&2 ;;
-        (RENAMED) echo "  '$old' now reads '$new'." >&2 ;;
-        (NONEW)   echo "  '$OPTION' is not among them." >&2 ;;
+        (RENAMED) echo "  '$old' now reads '$new'; its items keep it." >&2 ;;
+        (CHANGED) echo "  '$old' kept its name, but its colour or description changed." >&2 ;;
+        (NONEW)   echo "  '$OPTION' is not among them, so it was not added." >&2 ;;
       esac
     done <<<"$CHECK"
     echo "  Check the field in the board's settings before changing it again." >&2
     exit 1
   fi
-  NEW_COUNT=0
+  if [[ "$REREAD" -eq 1 ]]; then
+    add_warning "$WHAT, but a fresh read of the field shows '$OPTION' added and the other options as they were"
+  fi
   while IFS=$'\t' read -r kind _ old; do
-    [[ "$kind" == NEW ]] || continue
-    NEW_COUNT=$((NEW_COUNT + 1))
-    if [[ "$NEW_COUNT" -eq 1 ]]; then SHOWN="$old"; fi
+    if [[ "$kind" == NEW ]]; then SHOWN="$old"; break; fi
   done <<<"$CHECK"
-  if [[ "$NEW_COUNT" -gt 1 ]]; then
-    add_warning "$NEW_COUNT options appeared rather than one, so another change to '$CANON' landed at the same time"
-  elif [[ "$SHOWN" != "$OPTION" ]]; then
+  if [[ "$SHOWN" != "$OPTION" ]]; then
     add_warning "GitHub stored the option as '$SHOWN'"
   fi
   NAMES="$(option_names "$AFTER")"

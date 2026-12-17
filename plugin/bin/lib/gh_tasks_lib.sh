@@ -549,7 +549,10 @@ GH_TASKS_RESOLVE_QUERY='query($login: String!, $num: Int!, $owner: String!, $nam
 
 # Free text goes LAST on every tagged line. A board's field names and option
 # names come from whoever made the board, so a name holding a tab shifts no
-# column that is read by position.
+# column that is read by position. A line break in a name is replaced with
+# U+FFFD, here and on every tagged line in these scripts: left in, it would
+# start a line of its own that could pose as any tag, REPOVIS included, and be
+# read ahead of the real one.
 GH_TASKS_RESOLVE_JQ='
   (.data.repositoryOwner.projectV2) as $p |
   (.data.repository) as $r |
@@ -560,14 +563,14 @@ GH_TASKS_RESOLVE_JQ='
   "BOARDURL\t\($p.url | tojson)",
   "BOARDPUBLIC\t\($p.public // false)",
   (($p.fields.nodes // [])[] | select(.name != null) | . as $f |
-    "FIELD\t\($f.dataType)\t\($f.id)\t\($f.name)",
-    (($f.options // [])[] | "OPTION\t\($f.id)\t\(.id)\t\(.name)"),
-    (($f.configuration.iterations // [])[] | "OPTION\t\($f.id)\t\(.id)\t\(.title)")),
+    "FIELD\t\($f.dataType)\t\($f.id)\t\($f.name | gsub("[\r\n]"; "\ufffd"))",
+    (($f.options // [])[] | "OPTION\t\($f.id)\t\(.id)\t\(.name | gsub("[\r\n]"; "\ufffd"))"),
+    (($f.configuration.iterations // [])[] | "OPTION\t\($f.id)\t\(.id)\t\(.title | gsub("[\r\n]"; "\ufffd"))")),
   "REPOID\t\($r.id // "")",
   "REPOVIS\t\($r.visibility // "")",
   "REPOISSUES\t\($r.hasIssuesEnabled // false)",
   "LABELSTOTAL\t\($r.labels.totalCount // 0)",
-  (($r.labels.nodes // [])[] | "LABEL\t\(.id)\t\(.name)"),
+  (($r.labels.nodes // [])[] | "LABEL\t\(.id)\t\(.name | gsub("[\r\n]"; "\ufffd"))"),
   (if $r.issue == null then empty else
     "ISSUEID\t\($r.issue.id)",
     "ISSUESTATE\t\($r.issue.state)",
@@ -712,7 +715,7 @@ gh_tasks_label_id() {
     hit="$(gh_tasks_api -f owner="${repo%%/*}" -f name="${repo#*/}" -f label="$want" \
       -f query='query($owner: String!, $name: String!, $label: String!) {
         repository(owner: $owner, name: $name) { label(name: $label) { id name } }
-      }' --jq '.data.repository.label | select(. != null) | "\(.id)\t\(.name)"')" || status=$?
+      }' --jq '.data.repository.label | select(. != null) | "\(.id)\t\(.name | gsub("[\r\n]"; "\ufffd"))"')" || status=$?
     [[ "$status" -eq 0 ]] || exit "$status"
   fi
   if [[ -z "$hit" ]]; then
@@ -747,9 +750,9 @@ GH_TASKS_MILESTONE_QUERY='query($owner: String!, $name: String!, $num: Int!, $q:
 }'
 GH_TASKS_MILESTONE_JQ='
   (.data.repository) as $r |
-  "CURRENT\t\($r.issue.milestone.title // "")",
+  "CURRENT\t\($r.issue.milestone.title // "" | gsub("[\r\n]"; "\ufffd"))",
   "MILESTONESTOTAL\t\($r.milestones.totalCount // 0)",
-  (($r.milestones.nodes // [])[] | "MILESTONE\t\(.id)\t\(.state)\t\(.title)")'
+  (($r.milestones.nodes // [])[] | "MILESTONE\t\(.id)\t\(.state)\t\(.title | gsub("[\r\n]"; "\ufffd"))")'
 
 # Prints the tagged lines above for issue $2 in repository $1, with candidates
 # for the title $3. Returns gh_tasks_api's status.
@@ -891,7 +894,7 @@ gh_tasks_board_autocloses() {
         }
       }
     }' --jq '(.data.repositoryOwner.projectV2.workflows.nodes // [])[]
-      | "WORKFLOW\t\(.enabled)\t\(.name)"' 2>/dev/null)" || status=$?
+      | "WORKFLOW\t\(.enabled)\t\(.name | gsub("[\r\n]"; "\ufffd"))"' 2>/dev/null)" || status=$?
   if [[ "$status" -ne 0 ]]; then printf 'unreadable'; return 0; fi
   gh_tasks_autoclose_pick "$out"
 }
@@ -986,6 +989,42 @@ gh_tasks_real_date() {
   (( m >= 1 && m <= 12 && d >= 1 && d <= last ))
 }
 
+# Prints $1 as one shell word: in single quotes, with each single quote inside
+# closed, given in double quotes, and reopened.
+gh_tasks_shell_quote() {
+  local sq="'" esc="'\"'\"'"
+  printf "'%s'" "${1//$sq/$esc}"
+}
+
+# Prints why $1 cannot be an option name -- blank, lines, control or edges -- or
+# nothing when it can.
+gh_tasks_option_name_fault() {
+  local v="$1"
+  if [[ -z "${v//[[:space:]]/}" ]]; then printf blank
+  elif [[ "$v" == *$'\n'* || "$v" == *$'\r'* ]]; then printf lines
+  elif [[ "$(printf '%s.' "$v" | tr -d '\001-\037\177')" != "$v." ]]; then printf control
+  elif [[ "$v" =~ ^[[:space:]] || "$v" =~ [[:space:]]$ ]]; then printf edges
+  fi
+}
+
+# Prints the gh_tasks_field.sh command that adds value $2 to field $1 on the
+# board a refused command used: found for repository $3, or named as owner $4
+# and board $5 when discovery source $6 says it was named. A discovered board is
+# left to discovery, which repeats from the same repository and keeps the
+# declared-visibility check that naming the board skips.
+gh_tasks_option_hint() {
+  local cmd
+  cmd="gh_tasks_field.sh --field $(gh_tasks_shell_quote "$1") --add-option $(gh_tasks_shell_quote "$2")"
+  if [[ -n "$3" ]]; then cmd="$cmd --repo $(gh_tasks_shell_quote "$3")"; fi
+  if [[ "$6" == explicit && -n "$4" ]]; then
+    cmd="$cmd --owner $(gh_tasks_shell_quote "$4") --number $(gh_tasks_shell_quote "$5")"
+  fi
+  echo "  To add it as a new value: $cmd" >&2
+}
+
+# Settles value $5 for field $2, of type $3 and named $4, from resolve output $1.
+# $6 to $9 -- repository, owner, board number and discovery source -- only aim
+# the hint that names gh_tasks_field.sh.
 gh_tasks_field_value() {
   local resolved="$1" fid="$2" kind="$3" name="$4" raw="$5" found status=0
   GH_TASKS_VALUE_ID="$raw"
@@ -1005,8 +1044,8 @@ gh_tasks_field_value() {
     (SINGLE_SELECT|ITERATION)
       found="$(gh_tasks_option_id "$resolved" "$fid" "$raw" "$name")" || status=$?
       if [[ "$status" -ne 0 ]]; then
-        if [[ "$status" -eq 2 && "$kind" == SINGLE_SELECT ]]; then
-          echo "  To add it as a new value: gh_tasks_field.sh --field \"$name\" --add-option \"$raw\"" >&2
+        if [[ "$status" -eq 2 && "$kind" == SINGLE_SELECT && -z "$(gh_tasks_option_name_fault "$raw")" ]]; then
+          gh_tasks_option_hint "$name" "$raw" "${6:-}" "${7:-}" "${8:-}" "${9:-}"
         fi
         exit 1
       fi
@@ -1058,12 +1097,14 @@ GH_TASKS_OPTIONS_SELECTION='... on ProjectV2SingleSelectField { id options { id 
 
 # For the field bound to $n: FIELDNODE, empty when there is no such field, then
 # per option an OPTION line in the resolve's shape, free text last, and an
-# OPTJSON line holding the option as one JSON object.
+# OPTJSON line holding the option's id and the option as one JSON object. gh's
+# jq sorts an object's keys, so the id is a column of its own rather than found
+# inside the JSON.
 GH_TASKS_OPTIONS_JQ='
   "FIELDNODE\t\($n.id // "")",
   (($n.options // [])[] |
-    "OPTION\t\($n.id)\t\(.id)\t\(.name)",
-    "OPTJSON\t\($n.id)\t\({id, name, color, description} | tojson)")'
+    "OPTION\t\($n.id)\t\(.id)\t\(.name | gsub("[\r\n]"; "\ufffd"))",
+    "OPTJSON\t\($n.id)\t\(.id)\t\({id, name, color, description} | tojson)")'
 
 # shellcheck disable=SC2034  # read by gh_tasks_field.sh
 GH_TASKS_ADD_OPTION_MUTATION="mutation(\$f: ID!, \$o: [ProjectV2SingleSelectFieldOptionInput!]!) {
@@ -1102,7 +1143,7 @@ gh_tasks_option_body() {
   local fid="$1" lines="$2" name="$3" color="$4" desc="$5" opts
   opts="$(printf '%s\n' "$lines" | awk -F'\t' -v fid="$fid" '
     $1 == "OPTJSON" && $2 == fid {
-      o = $3; for (i = 4; i <= NF; i++) o = o "\t" $i
+      o = $4; for (i = 5; i <= NF; i++) o = o "\t" $i
       printf "%s, ", o
     }')"
   printf '{"query": %s, "variables": {"f": %s, "o": [%s{"name": %s, "color": %s, "description": %s}]}}' \
@@ -1111,10 +1152,10 @@ gh_tasks_option_body() {
     "$(gh_tasks_json_string "$desc")"
 }
 
-# Compares field $1's options before ($2) and after ($3) a change, from their
-# OPTION lines. Prints LOST or RENAMED for an option that did not survive, NEW
-# for each option that appeared, and NONEW when none did; returns 1 when any
-# option was lost or renamed or none appeared.
+# Compares field $1's options before ($2) and after ($3) a change. Prints LOST,
+# RENAMED, or CHANGED (same name, another colour or description) for an existing
+# option that did not come back as it was, NEW for each option that appeared,
+# and NONEW when none did; returns 1 for any of those but NEW.
 gh_tasks_option_check() {
   { printf '%s\n' "$2" | awk '{ print "B\t" $0 }'
     printf '%s\n' "$3" | awk '{ print "A\t" $0 }'; } | awk -F'\t' -v fid="$1" '
@@ -1125,12 +1166,17 @@ gh_tasks_option_check() {
       if ($1 == "B") { before[id] = name; bo[++nb] = id }
       else           { after[id] = name; ao[++na] = id }
     }
+    $2 == "OPTJSON" && $3 == fid {
+      id = $4 ""; o = $5 ""; for (i = 6; i <= NF; i++) o = o "\t" $i
+      if ($1 == "B") bj[id] = o; else aj[id] = o
+    }
     END {
       bad = 0
       for (i = 1; i <= nb; i++) {
         id = bo[i]
         if (!(id in after))             { print "LOST\t" id "\t" before[id]; bad = 1 }
         else if (after[id] != before[id]) { print "RENAMED\t" id "\t" before[id] "\t" after[id]; bad = 1 }
+        else if ((id in bj) && (id in aj) && aj[id] != bj[id]) { print "CHANGED\t" id "\t" before[id]; bad = 1 }
       }
       for (i = 1; i <= na; i++) if (!(ao[i] in before)) { print "NEW\t" ao[i] "\t" after[ao[i]]; nn++ }
       if (nn == 0) { print "NONEW"; bad = 1 }

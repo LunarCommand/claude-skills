@@ -1263,7 +1263,7 @@ fi
 ob_got="$(
   # shellcheck source=../plugin/bin/lib/gh_tasks_lib.sh
   . plugin/bin/lib/gh_tasks_lib.sh
-  L=$'FIELDNODE\tF1\nOPTION\tF1\tO1\tRelease A\nOPTJSON\tF1\t{"id":"O1","name":"Release A","color":"GRAY","description":""}\nOPTJSON\tF2\t{"id":"O9","name":"Other","color":"RED","description":""}\nOPTJSON\tF1\t{"id":"O2","name":"a\\tb","color":"PINK","description":"kept \\"as is\\""}'
+  L=$'FIELDNODE\tF1\nOPTION\tF1\tO1\tRelease A\nOPTJSON\tF1\tO1\t{"id":"O1","name":"Release A","color":"GRAY","description":""}\nOPTJSON\tF2\tO9\t{"id":"O9","name":"Other","color":"RED","description":""}\nOPTJSON\tF1\tO2\t{"id":"O2","name":"a\\tb","color":"PINK","description":"kept \\"as is\\""}'
   gh_tasks_option_body F1 "$L" 'say "hi" \ there' BLUE $'two\nlines' | python3 -c '
 import json, sys
 b = json.load(sys.stdin)
@@ -1288,8 +1288,11 @@ else
 fi
 
 # After the change, the list GitHub returns is compared with the one read
-# before. A lost or renamed option means items may have lost their value, so it
-# must be reported; 1.1 renamed to 1.10 must not read as unchanged.
+# before. A lost option means items have lost their value, so it must be
+# reported, as must a rename (1.1 to 1.10 must not read as unchanged) and an
+# option whose colour or description changed. The fifth case has identical
+# records, so the sixth's CHANGED comes from the difference, not from the
+# records being there at all.
 oc_got="$(
   # shellcheck source=../plugin/bin/lib/gh_tasks_lib.sh
   . plugin/bin/lib/gh_tasks_lib.sh
@@ -1303,33 +1306,144 @@ oc_got="$(
   c "$B" $'OPTION\tF1\tO1\ta\nOPTION\tF1\tO3\tc'
   c $'OPTION\tF1\tO1\t1.1' $'OPTION\tF1\tO1\t1.10\nOPTION\tF1\tO2\tx'
   c "$B" $'OPTION\tF1\tO1\ta\nOPTION\tF1\tO2\tb'
+  J=$'OPTION\tF1\tO1\ta\nOPTJSON\tF1\tO1\t{"color":"GRAY","id":"O1","name":"a"}'
+  c "$J" "$J"$'\nOPTION\tF1\tO3\tc'
+  c "$J" $'OPTION\tF1\tO1\ta\nOPTJSON\tF1\tO1\t{"color":"BLUE","id":"O1","name":"a"}\nOPTION\tF1\tO3\tc'
 )"
-oc_want='0 NEW|1 LOST NEW|1 RENAMED NEW|1 NONEW|'
+oc_want='0 NEW|1 LOST NEW|1 RENAMED NEW|1 NONEW|0 NEW|1 CHANGED NEW|'
 if [[ "$oc_got" == "$oc_want" ]]; then
-  pass "option check  a lost or renamed option, or a missing new one, is reported"
+  pass "option check  a lost, renamed or recoloured option, or a missing new one, is reported"
 else
   fail "option check  gh_tasks_option_check decided wrongly: got '$oc_got', want '$oc_want'"
 fi
 
-# A value a single-select field does not have is refused with a pointer to
-# gh_tasks_field.sh. An iteration's values cannot be added that way, and a value
-# that matched two options is a tie rather than a missing value, so neither
-# gets the pointer.
+# A value a single-select field does not have is refused with the command that
+# adds it. Parsed as a shell would parse it, the command must give back the
+# exact field and value -- a quote, $( ) or a backtick in either must neither
+# break it nor run -- and must aim at the refused command's board: --repo
+# always, --owner and --number only when that command named the board, since
+# naming it skips the declared-visibility check discovery makes. An iteration
+# takes no new values, a value matching two options is a tie rather than a
+# missing value, and a value gh_tasks_field.sh refuses would only be refused
+# again, so none of those gets the command.
+oh_v=$'it\'s "$(exit 7)" `false` \\ z'
 oh_got="$(
   # shellcheck source=../plugin/bin/lib/gh_tasks_lib.sh
   . plugin/bin/lib/gh_tasks_lib.sh
   R=$'FIELD\tSINGLE_SELECT\tF1\tRelease\nOPTION\tF1\tO1\tAb\nOPTION\tF1\tO2\taB\nFIELD\tITERATION\tF2\tSprint\nOPTION\tF2\tI1\tOne'
   h() {
     local out
-    out="$( ( gh_tasks_field_value "$R" "$1" "$2" Name "$3" ) 2>&1 >/dev/null )" || true
-    if [[ "$out" == *gh_tasks_field.sh* ]]; then printf 'y'; else printf 'n'; fi
+    out="$( ( gh_tasks_field_value "$R" "$@" ) 2>&1 >/dev/null )" || true
+    case "$out" in
+      (*"To add it as a new value: "*) printf '%s\n' "${out##*To add it as a new value: }" ;;
+      (*) printf -- '-\n' ;;
+    esac
   }
-  h F1 SINGLE_SELECT Nope; h F2 ITERATION Nope; h F1 SINGLE_SELECT ab; h F1 SINGLE_SELECT Ab
+  h F1 SINGLE_SELECT "Rel'ease" "$oh_v" o/r acme 5 link
+  h F1 SINGLE_SELECT Release "$oh_v" o/r acme 5 explicit
+  h F2 ITERATION Sprint Nope o/r acme 5 link
+  h F1 SINGLE_SELECT Release ab o/r acme 5 link
+  h F1 SINGLE_SELECT Release ' x' o/r acme 5 link
+  h F1 SINGLE_SELECT Release $'x\ty' o/r acme 5 link
 )"
-if [[ "$oh_got" == "ynnn" ]]; then
-  pass "option hint   a value missing from a single-select field points at gh_tasks_field.sh"
+oh_got="$(printf '%s\n' "$oh_got" | OH_V="$oh_v" python3 -c '
+import os, shlex, sys
+v = os.environ["OH_V"]
+base = ["gh_tasks_field.sh", "--field"]
+want = [
+    base + ["Rel" + chr(39) + "ease", "--add-option", v, "--repo", "o/r"],
+    base + ["Release", "--add-option", v, "--repo", "o/r", "--owner", "acme", "--number", "5"],
+    "-", "-", "-", "-",
+]
+got = [l if l == "-" else shlex.split(l) for l in sys.stdin.read().splitlines()]
+print("ok" if got == want else "got %r" % got)
+' 2>&1)"
+if [[ "$oh_got" == "ok" ]]; then
+  pass "option hint   a missing value gets the quoted command that adds it, on the same board"
 else
-  fail "option hint   the refusal pointed at gh_tasks_field.sh wrongly: got '$oh_got', want 'ynnn'"
+  fail "option hint   the command naming gh_tasks_field.sh is wrong: $oh_got"
+fi
+
+# A name holding a line break would start a tagged line of its own, so every
+# name the scripts put on one is passed through gsub or tojson first. The scan
+# reads each jq \( ) interpolation to its matching paren, since one can nest
+# a select( ); its canary proves it still sees a raw name.
+ln_scan() {
+  awk '
+    {
+      rest = $0
+      while ((i = index(rest, "\\(")) > 0) {
+        rest = substr(rest, i + 2); depth = 1; body = ""
+        for (j = 1; j <= length(rest) && depth > 0; j++) {
+          c = substr(rest, j, 1)
+          if (c == "(") depth++
+          else if (c == ")") depth--
+          if (depth > 0) body = body c
+        }
+        if (body ~ /\.(name|title)([^A-Za-z_]|$)/ && body !~ /gsub\(|tojson/) {
+          print FILENAME ":" FNR ": " body; found = 1
+        }
+      }
+    }
+    END { exit !found }' "$@"
+}
+ln_tmp=$(mktemp -d "${TMPDIR:-/tmp}/validate-lines.XXXXXX") \
+  || { echo "validate.sh: cannot create a temporary directory under ${TMPDIR:-/tmp}" >&2; exit 1; }
+printf '%s\n' '"LABEL\t\(.id)\t\(.name)"' > "$ln_tmp/canary.sh"
+if ! ln_scan "$ln_tmp/canary.sh" >/dev/null; then
+  fail "line-safe    the scan missed its canary, a raw \\(.name), so it is not live"
+elif ln_raw="$(ln_scan plugin/bin/*.sh plugin/bin/lib/*.sh)"; then
+  fail "line-safe    a name reaches a tagged line with its line breaks intact: $ln_raw"
+else
+  pass "line-safe    every name on a tagged line has its line breaks replaced"
+fi
+rm -rf "$ln_tmp"
+
+# What gh_tasks_field.sh refuses as an option name, and what the hint above
+# stays silent for. A tab or \001 is a control character, which
+# gh_tasks_json_string would drop or the name's matching would not see.
+of_got="$(
+  # shellcheck source=../plugin/bin/lib/gh_tasks_lib.sh
+  . plugin/bin/lib/gh_tasks_lib.sh
+  for v in '' '  ' 'a b' ' a' 'a ' $'a\nb' $'a\tb' $'v2\001' $'\177' 'café'; do
+    f="$(gh_tasks_option_name_fault "$v")"
+    printf '%s ' "${f:--}"
+  done
+)"
+of_want='blank blank - edges edges lines control control control - '
+if [[ "$of_got" == "$of_want" ]]; then
+  pass "option names  blank, multi-line, control-character and edge-space names are refused"
+else
+  fail "option names  gh_tasks_option_name_fault judged wrongly: got '$of_got', want '$of_want'"
+fi
+
+# gh_tasks_field.sh refuses a bad --color, --add-option or --description before
+# it calls gh at all. A stub gh records every call; the last case is valid, and
+# reaching the stub is what proves the stub would have seen an early call.
+fr_tmp=$(mktemp -d "${TMPDIR:-/tmp}/validate-field.XXXXXX") \
+  || { echo "validate.sh: cannot create a temporary directory under ${TMPDIR:-/tmp}" >&2; exit 1; }
+printf '#!/bin/sh\necho called >> "%s/calls"\nexit 1\n' "$fr_tmp" > "$fr_tmp/gh"
+chmod +x "$fr_tmp/gh"
+fr() {
+  rm -f "$fr_tmp/calls"
+  PATH="$fr_tmp:$PATH" HOME="$fr_tmp" plugin/bin/gh_tasks_field.sh --field F \
+    --repo o/r --owner acme --number 5 "$@" >/dev/null 2>&1
+  printf '%s%s ' "$?" "$([[ -e "$fr_tmp/calls" ]] && echo gh)"
+}
+fr_got="$(
+  fr --add-option x --color 'yellow orange'
+  fr --add-option $'v2\001'
+  fr --add-option x --description $'a\001b'
+  fr --add-option ' x'
+  fr --add-option $'a\nb'
+  fr --add-option x --color blue --description $'two\nlines\tand a tab'
+)"
+rm -rf "$fr_tmp"
+fr_want='1 1 1 1 1 1gh '
+if [[ "$fr_got" == "$fr_want" ]]; then
+  pass "field input  a bad colour, option name or description refuses before gh is called"
+else
+  fail "field input  gh_tasks_field.sh judged its input wrongly: got '$fr_got', want '$fr_want'"
 fi
 
 # The central invariant of the plugin layout: a SKILL.md must name its scripts

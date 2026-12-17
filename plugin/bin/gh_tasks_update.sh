@@ -260,7 +260,8 @@ for spec in ${SETS[@]+"${SETS[@]}"}; do
   FOUND="$(gh_tasks_field_id "$RESOLVED" "${spec%%=*}")" || exit $?
   IFS=$'\t' read -r FID KIND CANON <<<"$FOUND"
   gh_tasks_field_writable "$CANON" "$KIND"
-  gh_tasks_field_value "$RESOLVED" "$FID" "$KIND" "$CANON" "${spec#*=}"
+  gh_tasks_field_value "$RESOLVED" "$FID" "$KIND" "$CANON" "${spec#*=}" \
+    "$REPO" "$LOGIN" "$NUMBER" "$SOURCE"
   IS_STATUS=0
   if [[ "$(printf '%s' "$CANON" | tr '[:upper:]' '[:lower:]')" == status ]]; then
     IS_STATUS=1
@@ -354,7 +355,7 @@ if [[ "$HAVE_MS" -eq 1 ]]; then
           repository(owner: $owner, name: $name) {
             milestones(first: 20, states: [OPEN]) { totalCount nodes { title } }
           }
-        }' --jq '.data.repository.milestones | "\(.totalCount)", (.nodes[] | "    \(.title)")')" || OPEN_MS=""
+        }' --jq '.data.repository.milestones | "\(.totalCount)", (.nodes[] | "    \(.title | gsub("[\r\n]"; "\ufffd"))")')" || OPEN_MS=""
       if [[ -n "$OPEN_MS" ]]; then
         if [[ "${OPEN_MS%%$'\n'*}" == 0 ]]; then
           echo "  It has no open milestones. Creating one is not implemented." >&2

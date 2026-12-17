@@ -36,13 +36,22 @@ This project follows [Keep a Changelog](https://keepachangelog.com/) loosely and
   "Release" --add-option "next release"` adds one, with `--color` and
   `--description` when wanted. Before, a value the board did not have stopped
   the work until someone added it by hand in the board's settings; the refusal
-  from `gh_tasks_add.sh` and `gh_tasks_update.sh` now names the script. GitHub
-  replaces a field's whole option list on every change, so every existing
-  option is sent back with its ID, which keeps the items that hold it, and the
-  list GitHub returns is checked: an existing option that comes back missing or
-  renamed is named, and the script exits 1. An option the field already has,
-  ignoring case, is refused, and one added to a public board needs
-  `--public-ok`. (#86)
+  from `gh_tasks_add.sh` and `gh_tasks_update.sh` now ends with the command that
+  adds it, quoted and aimed at the same board. GitHub replaces a field's whole
+  option list on every change, so every existing option is sent back with its
+  ID, which keeps the items that hold it, and the list GitHub returns is
+  checked: an existing option that comes back missing, renamed or recoloured is
+  named, and the script exits 1. When the request fails or its answer cannot be
+  read, the field is read again and checked the same way, so the script says
+  whether the option was added and whether anything was lost. An option the
+  field already has, ignoring case, is refused, as is a name holding a control
+  character, and one added to a public board needs `--public-ok`. (#86)
+- **A name holding a line break can no longer pass for the scripts' own data.**
+  The scripts read GitHub's answers as tagged lines, with a field, option,
+  label, milestone or workflow name last on its line. A line break inside such
+  a name started a line of its own, which could pose as any tag, the
+  repository's visibility included, and be read ahead of the real one. A line
+  break in a name now reads as U+FFFD.
 - **A field change on a private board no longer asks for `--public-ok`.**
   `gh_tasks_update.sh` refused every write to an issue in a public repository,
   including a change to board fields alone, which writes nothing to the issue.

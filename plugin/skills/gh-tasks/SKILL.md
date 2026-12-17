@@ -196,14 +196,28 @@ refuses at 78.
 `gh_tasks_field.sh --field "Release" --add-option "next release"` adds one option
 to a single-select field, with `--color` and `--description` when the user names
 them. When `gh_tasks_add.sh` or `gh_tasks_update.sh` refuses a value the field
-does not have, the refusal names this script. Offer it rather than running it:
-the refused value may be a typo, and adding it would turn the typo into a
-bucket. An option the field already has, ignoring case, is refused.
+does not have, the refusal ends with the command that would add it, aimed at the
+same board. Offer it rather than running it: the refused value may be a typo,
+and adding it would turn the typo into a bucket. An option the field already
+has, ignoring case, is refused. Run one at a time, since two at once each
+replace the field's list and the later one deletes the option the earlier one
+added. With `--owner` and `--number` it still reads a repository, from `--repo`
+or the current checkout.
 
 GitHub replaces a field's whole option list on every change. The script sends
 every existing option back with its ID, which is what keeps the items holding
-it, and checks the list GitHub returns. If it exits 1 naming an option that is
-gone or renamed, tell the user: items that held it may have lost their value.
+it, and checks the list GitHub returns. When the request fails or the answer
+cannot be read, it reads the field again and checks that instead. An exit 1
+after the send names what it found, and each case means something different to
+the user:
+
+- an option that is **gone**: items that held it have lost that value
+- an option **renamed**, or whose colour or description **changed**: its items
+  keep it, but it no longer reads as it did
+- the new option **not among them**: nothing was added
+- the field **could not be read** afterwards: the outcome is unknown, and the
+  board's settings are the only check
+
 An option is as public as the board, so on a public board it needs
 `--public-ok`, as a field value does.
 
