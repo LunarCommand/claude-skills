@@ -194,7 +194,8 @@ for spec in ${SETS[@]+"${SETS[@]}"}; do
   FOUND="$(gh_tasks_field_id "$RESOLVED" "$NAME")" || exit $?
   IFS=$'\t' read -r FID KIND CANON <<<"$FOUND"
   gh_tasks_field_writable "$CANON" "$KIND"
-  gh_tasks_field_value "$RESOLVED" "$FID" "$KIND" "$CANON" "$VALUE"
+  gh_tasks_field_value "$RESOLVED" "$FID" "$KIND" "$CANON" "$VALUE" \
+    "$REPO" "$LOGIN" "$NUMBER" "$SOURCE"
   P_FID+=("$FID")
   P_KIND+=("$KIND")
   P_NAME+=("$CANON")

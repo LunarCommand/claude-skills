@@ -221,11 +221,11 @@ jq '[.permissions.allow[] | select(startswith("Bash(gh_tasks_"))] | length' \
   ~/.claude/settings.json
 ```
 
-Six is the whole set, and anything less is a partially merged template — which
+Seven is the whole set, and anything less is a partially merged template — which
 is worse than an unmerged one, because it reads as working until it reaches the
 rules that are missing. `1.1.0`'s template carried two of these, the read path,
 so a plain `grep -c` over the file answers with a reassuring non-zero while all
-four write scripts still prompt. Count the rules inside `permissions.allow`
+five write scripts still prompt. Count the rules inside `permissions.allow`
 rather than matches anywhere in the file: the same text in `ask`, in `deny` or
 in a hook command is not a grant.
 

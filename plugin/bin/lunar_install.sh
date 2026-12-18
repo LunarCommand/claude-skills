@@ -10,7 +10,7 @@
 # half of this is lunar_doctor.sh, which names what is missing; this adds it.
 #
 # THE DEFAULT WRITES NOTHING. It prints what it would change, as a diff, and
-# --apply is what commits it. The four gh_tasks_ scripts spell this the other
+# --apply is what commits it. The five gh_tasks_ writers spell this the other
 # way round, with --dry-run opting out of a write: a mis-closed task can be
 # reopened, where a mangled settings file can withdraw the agent's ability to
 # fix it. --dry-run is accepted as an alias for the default so the habitual

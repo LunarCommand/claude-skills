@@ -71,6 +71,7 @@
       "Bash(gh_tasks_add.sh:*)",
       "Bash(gh_tasks_board.sh:*)",
       "Bash(gh_tasks_close.sh:*)",
+      "Bash(gh_tasks_field.sh:*)",
       "Bash(gh_tasks_move.sh:*)",
       "Bash(gh_tasks_show.sh:*)",
       "Bash(gh_tasks_update.sh:*)",

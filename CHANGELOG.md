@@ -32,6 +32,28 @@ This project follows [Keep a Changelog](https://keepachangelog.com/) loosely and
   closed milestone is set with a warning, and a repository that has a milestone
   named "none" has `--milestone none` refused as ambiguous. The milestone is
   settled before anything is written. (#80)
+- **A single-select field can take a new option.** `gh_tasks_field.sh --field
+  "Release" --add-option "next release"` adds one, with `--color` and
+  `--description` when wanted. Before, a value the board did not have stopped
+  the work until someone added it by hand in the board's settings; the refusal
+  from `gh_tasks_add.sh` and `gh_tasks_update.sh` now ends with the command that
+  adds it, quoted and aimed at the same board. GitHub replaces a field's whole
+  option list on every change, so every existing option is sent back with its
+  ID, which keeps the items that hold it, and the list GitHub returns is
+  checked: an existing option that comes back missing, renamed or recoloured is
+  named, and the script exits 1. When the request fails or its answer cannot be
+  read, the field is read again and checked the same way, so the script says
+  whether that read shows the option added and anything lost, and names any
+  new option it did not add. A failed request can still be applied after that
+  read, so the message says to retry with `--dry-run` first. An option the
+  field already has, ignoring case, is refused, as is a name holding a control
+  character, and one added to a public board needs `--public-ok`. (#86)
+- **A name holding a line break can no longer pass for the scripts' own data.**
+  The scripts read GitHub's answers as tagged lines, with a field, option,
+  label, milestone or workflow name last on its line. A line break inside such
+  a name started a line of its own, which could pose as any tag, the
+  repository's visibility included, and be read ahead of the real one. A line
+  break in a name now reads as U+FFFD.
 - **A field change on a private board no longer asks for `--public-ok`.**
   `gh_tasks_update.sh` refused every write to an issue in a public repository,
   including a change to board fields alone, which writes nothing to the issue.
