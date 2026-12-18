@@ -48,6 +48,13 @@ This project follows [Keep a Changelog](https://keepachangelog.com/) loosely and
   read, so the message says to retry with `--dry-run` first. An option the
   field already has, ignoring case, is refused, as is a name holding a control
   character, and one added to a public board needs `--public-ok`. (#86)
+- **The board and a task show the issue's own status.** GitHub now keeps a
+  status on each issue, separate from any board's Status field, and the two can
+  disagree. `gh_tasks_board.sh` and `gh_tasks_show.sh` report it as
+  `issueStatus`, with its name and category, or `null` for an issue that has
+  none. GitHub marks the feature as a preview, so a read that fails while asking
+  for it is made again without it, and a warning says the statuses were not
+  read. Setting it is not implemented yet. (#85)
 - **A name holding a line break can no longer pass for the scripts' own data.**
   The scripts read GitHub's answers as tagged lines, with a field, option,
   label, milestone or workflow name last on its line. A line break inside such

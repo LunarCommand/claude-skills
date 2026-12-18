@@ -171,7 +171,7 @@ QUERY='query($owner: String!, $name: String!, $issue: Int!, $comments: Int!) {
     issue(number: $issue) {
       number
       title
-      state
+      state__ISSUESTATUS__
       url
       body
       createdAt
@@ -228,6 +228,9 @@ SHOW_JQ='
       (if (($i.comments.nodes | length) < $i.comments.totalCount)
         then "read \(($i.comments.nodes | length)) of \($i.comments.totalCount) comments; re-run with a higher --comments before answering why something changed"
         else empty end),
+      (if "__STATUSREAD__" == "false"
+        then "the read failed when it asked for the issue status and worked without it, so issueStatus is null; issue statuses are a GitHub preview feature and may have changed"
+        else empty end),
       (if (($i.labels.totalCount // 0) > 20) then "more than 20 labels; only 20 were read" else empty end),
       (if (($i.assignees.totalCount // 0) > 10) then "more than 10 assignees; only 10 were read" else empty end),
       (if (($i.subIssues.totalCount // 0) > 20) then "\($i.subIssues.totalCount) sub-issues; only 20 were read" else empty end),
@@ -250,6 +253,8 @@ SHOW_JQ='
       issue:      $i.number,
       title:      $i.title,
       state:      $i.state,
+      issueStatus: (if ($i.status // null) == null then null
+                    else {name: $i.status.name, category: ($i.status.category.key // null)} end),
       url:        $i.url,
       repo:       $i.repository.nameWithOwner,
       visibility: $i.repository.visibility,
@@ -294,6 +299,7 @@ SHOW_JQ='
       }]
     } | tojson end'
 
+QUERY_NOSTATUS="$(gh_tasks_expand "$QUERY" nostatus)" || exit $?
 QUERY="$(gh_tasks_expand "$QUERY")" || exit $?
 SHOW_JQ="$(gh_tasks_expand "$SHOW_JQ")" || exit $?
 SHOW_JQ="${SHOW_JQ//__RESOLUTION__/$RESOLUTION}"
@@ -302,12 +308,19 @@ SHOW_JQ="${SHOW_JQ//__LOGIN__/$LOGIN}"
 # An empty NUMBER would leave `== ` in the filter, which fails to PARSE even on
 # the --repo path where the comparison is never reached.
 SHOW_JQ="${SHOW_JQ//__NUMBER__/${NUMBER:--1}}"
+SHOW_JQ_NOSTATUS="${SHOW_JQ//__STATUSREAD__/false}"
+SHOW_JQ="${SHOW_JQ//__STATUSREAD__/true}"
 
 fetch_issue() {
   gh_tasks_api \
     -F owner="${1%%/*}" -F name="${1#*/}" -F issue="$ISSUE" -F comments="$COMMENTS" \
     -f query="$QUERY" --jq "$SHOW_JQ"
 }
+
+# The issue status is a preview field. Until one read has come back, which
+# includes NOT_FOUND, a failure is retried once without it; a missing scope is
+# not about the field.
+STATUS_TRY=1
 
 # A candidate holds the task only if the board it was sought on is one of the
 # issue's own projects. Without that check, a repository that merely has an
@@ -330,16 +343,27 @@ for candidate in ${REPO:-$CANDIDATES}; do
   # gh's own message for a candidate that simply lacks the issue is noise the
   # caller's final error says better, so it is buffered and emitted only when
   # the failure turns out to be something the user must act on.
-  status=0
-  ERRBUF="$(mktemp "${TMPDIR:-/tmp}/gh-tasks-show.XXXXXX")" || {
-    echo "Error: cannot create a temporary file." >&2
-    exit 1
-  }
-  RESULT="$(fetch_issue "$candidate" 2>"$ERRBUF")" || status=$?
-  if [[ "$status" -ne 0 && "$status" -ne 44 ]]; then
-    cat "$ERRBUF" >&2
-  fi
-  rm -f "$ERRBUF"
+  while :; do
+    status=0
+    ERRBUF="$(mktemp "${TMPDIR:-/tmp}/gh-tasks-show.XXXXXX")" || {
+      echo "Error: cannot create a temporary file." >&2
+      exit 1
+    }
+    RESULT="$(fetch_issue "$candidate" 2>"$ERRBUF")" || status=$?
+    if [[ "$status" -ne 0 && "$status" -ne 44 ]]; then
+      cat "$ERRBUF" >&2
+    fi
+    rm -f "$ERRBUF"
+    if [[ "$status" -eq 0 || "$status" -eq 44 ]]; then
+      STATUS_TRY=0
+    elif [[ "$STATUS_TRY" -eq 1 && "$status" -ne 77 ]]; then
+      STATUS_TRY=0
+      QUERY="$QUERY_NOSTATUS"
+      SHOW_JQ="$SHOW_JQ_NOSTATUS"
+      continue
+    fi
+    break
+  done
   if [[ "$status" -eq 77 ]]; then
     exit 77
   fi
