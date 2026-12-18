@@ -65,7 +65,7 @@ GH_TASKS_BOARD_QUERY='query($login: String!, $num: Int!, $first: Int!, $after: S
               ... on Issue {
                 number
                 title
-                state
+                state__ISSUESTATUS__
                 url
                 closedAt
                 updatedAt
@@ -101,6 +101,8 @@ GH_TASKS_ITEM_JQ='
     closedAt:   (.content.closedAt // null),
     updatedAt:  (.content.updatedAt // null),
     url:        (.content.url // null),
+    issueStatus: (if (.content.status // null) == null then null
+                  else {name: .content.status.name, category: (.content.status.category.key // null)} end),
     repo:       (.content.repository.nameWithOwner // null),
     visibility: (.content.repository.visibility // null),
     labels:     [(.content.labels.nodes // [])[].name],
@@ -187,13 +189,22 @@ gh_tasks_field_page() {
   printf '%s' "$n"
 }
 
+# GitHub's own status for an issue, separate from any board's Status field. The
+# schema marks it as public preview and subject to change, so a reader asks for
+# it in one place and can drop it: gh_tasks_expand leaves it out when its second
+# argument is "nostatus".
+GH_TASKS_ISSUE_STATUS='
+                status { name category { key } }'
+
 # The documents carry placeholders rather than literals, because the page size
 # appears in a selection AND in the truncation test, and the two disagreeing is
 # exactly the bug the test exists to report.
 gh_tasks_expand() {
-  local doc="$1" page
+  local doc="$1" page status="$GH_TASKS_ISSUE_STATUS"
   page="$(gh_tasks_field_page)" || exit $?
+  [[ "${2:-}" == nostatus ]] && status=""
   doc="${doc//__FIELDPAGE__/$page}"
+  doc="${doc//__ISSUESTATUS__/$status}"
   printf '%s' "${doc//__FIELDVALUES__/$GH_TASKS_FIELD_VALUES}"
 }
 

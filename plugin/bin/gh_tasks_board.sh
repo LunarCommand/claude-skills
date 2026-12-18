@@ -115,6 +115,7 @@ fi
 
 FIELD_PAGE="$(gh_tasks_field_page)" || exit $?
 BOARD_QUERY="$(gh_tasks_expand "$GH_TASKS_BOARD_QUERY")" || exit $?
+BOARD_QUERY_NOSTATUS="$(gh_tasks_expand "$GH_TASKS_BOARD_QUERY" nostatus)" || exit $?
 ITEM_JQ="$(gh_tasks_expand "$GH_TASKS_ITEM_JQ")" || exit $?
 
 DECLARED=unspecified
@@ -196,12 +197,23 @@ HAS_NEXT=false
 CURSOR=""
 PAGES=0
 RETURNED=0
+STATUS_READ=true
 
 while :; do
   set -- -F login="$LOGIN" -F num="$NUMBER" -F first="$LIMIT" -f query="$BOARD_QUERY"
   [[ -n "$CURSOR" ]] && set -- "$@" -F after="$CURSOR"
   STATUS=0
   PAGE="$(gh_tasks_api "$@" --jq "$(page_filter)")" || STATUS=$?
+  # The issue status is a preview field, so a first page that fails while asking
+  # for it is read once more without it. A missing scope and NOT_FOUND are not
+  # about the field. Once a page has come back, GitHub has accepted the field,
+  # so a later failure is not retried.
+  if [[ "$STATUS" -ne 0 && "$STATUS" -ne 77 && "$STATUS" -ne 44 \
+        && "$PAGES" -eq 0 && "$STATUS_READ" == true ]]; then
+    STATUS_READ=false
+    BOARD_QUERY="$BOARD_QUERY_NOSTATUS"
+    continue
+  fi
   if [[ "$STATUS" -ne 0 ]]; then
     [[ "$STATUS" -eq 44 ]] && gh_tasks_board_origin "$SOURCE" "$LOGIN" "$NUMBER" "$REPO"
     exit "$STATUS"
@@ -276,6 +288,8 @@ fi
 
 [[ "$FIELDS_TOTAL" -gt "$FIELD_PAGE" ]] \
   && add_warning "the board has $FIELDS_TOTAL fields; only the first $FIELD_PAGE were read (raise GH_TASKS_FIELD_PAGE)"
+[[ "$STATUS_READ" == true ]] \
+  || add_warning "the read failed when it asked for issue statuses and worked without them, so every issueStatus is null; issue statuses are a GitHub preview feature and may have changed"
 [[ "$NONISSUE" -gt 0 ]] && add_warning "$NONISSUE board item(s) are drafts or pull requests and were skipped"
 [[ "$COMPLETE" != "true" ]] \
   && add_warning "$UNREAD item(s) went unread; re-run with --all to fetch every page"

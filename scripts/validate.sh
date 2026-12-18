@@ -1638,6 +1638,146 @@ SEND_PY
   fi
 fi
 
+# gh_tasks_board.sh and gh_tasks_show.sh read the issue's own status, against a
+# stub gh that answers each call from a fixture through the script's own --jq.
+# The stub drops every status key from its answer when the query does not ask
+# for one, and in a case marked "refuse" it fails any query that does, the way
+# GitHub fails a field its schema lacks. `asked` records, per call, whether the
+# status was requested (S) or not (-), so a retry that should not happen, or a
+# second one, shows up even when the exit code would not.
+if ! command -v jq >/dev/null 2>&1; then
+  warn "issue status skipped: jq is not installed, and the stub gh needs it to apply the script's --jq"
+else
+  is_tmp=$(mktemp -d "${TMPDIR:-/tmp}/validate-status.XXXXXX") \
+    || { echo "validate.sh: cannot create a temporary directory under ${TMPDIR:-/tmp}" >&2; exit 1; }
+  cat > "$is_tmp/status.py" <<'STATUS_PY'
+import json, os, subprocess, sys
+
+tmp = sys.argv[1]
+stub = os.path.join(tmp, "bin")
+os.mkdir(stub)
+GH = r"""#!/usr/bin/env bash
+d="$IS_CASE"
+expr=""
+query=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    (--jq) expr="$2"; shift 2 ;;
+    (-f|-F) case "$2" in (query=*) query="${2#query=}" ;; esac; shift 2 ;;
+    (*) shift ;;
+  esac
+done
+n=$(( $(cat "$d/count" 2>/dev/null || echo 0) + 1 ))
+echo "$n" > "$d/count"
+case "$query" in
+  (*"status {"*) printf '%s' S >> "$d/asked"; asked=1 ;;
+  (*) printf '%s' - >> "$d/asked"; asked=0 ;;
+esac
+f="$d/call.$n"
+if [ -e "$f.scope" ]; then
+  echo "gh: your token is missing required scopes [read:project]" >&2; exit 1
+fi
+if [ -e "$f.missing" ]; then
+  echo "gh: Could not resolve to a Repository with the name 'o/r'." >&2; exit 1
+fi
+if [ "$asked" = 1 ] && [ -e "$d/refuse" ]; then
+  echo "gh: Field 'status' doesn't exist on type 'Issue'" >&2; exit 1
+fi
+if [ -e "$f.fail" ]; then echo "gh: HTTP 502 (stub)" >&2; exit 1; fi
+if [ "$asked" = 1 ]; then exec jq -r "$expr" "$f.json"; fi
+jq 'walk(if type == "object" then del(.status) else . end)' "$f.json" | jq -r "$expr"
+"""
+with open(os.path.join(stub, "gh"), "w") as fh:
+    fh.write(GH)
+os.chmod(os.path.join(stub, "gh"), 0o755)
+
+STARTED = {"name": "In progress", "category": {"key": "started"}}
+WANT = {"name": "In progress", "category": "started"}
+
+def issue(n, status):
+    return {"number": n, "title": "t%d" % n, "state": "OPEN", "url": "u", "closedAt": None,
+            "updatedAt": "2026-01-01T00:00:00Z", "body": "b", "createdAt": "2026-01-01T00:00:00Z",
+            "author": {"login": "a"}, "repository": {"nameWithOwner": "o/r", "visibility": "PRIVATE"},
+            "labels": {"totalCount": 0, "nodes": []}, "assignees": {"totalCount": 0, "nodes": []},
+            "parent": None, "subIssues": {"totalCount": 0, "nodes": []},
+            "comments": {"totalCount": 0, "nodes": []}, "projectItems": {"totalCount": 0, "nodes": []},
+            "status": status}
+
+def page(nums, more=False):
+    items = [{"fieldValues": {"totalCount": 0, "nodes": []}, "content": issue(n, STARTED if n == 1 else None)}
+             for n in nums]
+    return {"data": {"repositoryOwner": {"projectV2": {
+        "number": 5, "title": "Board", "url": "u",
+        "fields": {"totalCount": 0, "nodes": []},
+        "items": {"totalCount": 3, "pageInfo": {"hasNextPage": more, "endCursor": "C1" if more else None},
+                  "nodes": items}}}}}
+
+def one(status):
+    return {"data": {"repository": {"issue": issue(7, status)}}}
+
+BOARD = ["plugin/bin/gh_tasks_board.sh", "--owner", "acme", "--number", "5"]
+SHOW = ["plugin/bin/gh_tasks_show.sh", "7", "--repo", "o/r"]
+P = page([1, 2])
+NOTE = "failed when it asked for"
+# (name, command, files, exit, asked, the issueStatus values, whether the note is given)
+CASES = [
+    ("board", BOARD, {"call.1.json": P}, 0, "S", [WANT, None], False),
+    ("board-refused", BOARD, {"refuse": "", "call.1.json": P, "call.2.json": P}, 0, "S-", [None, None], True),
+    ("board-refused-twice", BOARD, {"refuse": "", "call.2.fail": ""}, 1, "S-", None, False),
+    ("board-scope", BOARD, {"call.1.scope": ""}, 77, "S", None, False),
+    ("board-missing", BOARD, {"call.1.missing": ""}, 44, "S", None, False),
+    ("board-later-page", BOARD + ["--all"], {"call.1.json": page([1, 2], True), "call.2.fail": ""}, 1, "SS", None, False),
+    ("show", SHOW, {"call.1.json": one(STARTED)}, 0, "S", [WANT], False),
+    ("show-none", SHOW, {"call.1.json": one(None)}, 0, "S", [None], False),
+    ("show-refused", SHOW, {"refuse": "", "call.2.json": one(STARTED)}, 0, "S-", [None], True),
+    ("show-scope", SHOW, {"call.1.scope": ""}, 77, "S", None, False),
+    ("show-missing", SHOW, {"call.1.missing": ""}, 1, "S", None, False),
+]
+
+bad = []
+for name, cmd, files, want_rc, want_asked, want_status, want_note in CASES:
+    d = os.path.join(tmp, name)
+    os.mkdir(d)
+    for fn, body in files.items():
+        with open(os.path.join(d, fn), "w") as fh:
+            fh.write(body if isinstance(body, str) else json.dumps(body))
+    env = dict(os.environ, PATH=stub + os.pathsep + os.environ["PATH"], HOME=d, IS_CASE=d,
+               GH_TASKS_CONFIG=os.path.join(d, "none.conf"))
+    try:
+        p = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           universal_newlines=True, timeout=30)
+    except subprocess.TimeoutExpired:
+        bad.append("%s: still running after 30s" % name)
+        continue
+    asked = open(os.path.join(d, "asked")).read() if os.path.exists(os.path.join(d, "asked")) else ""
+    if p.returncode != want_rc:
+        bad.append("%s: exit %s, want %s: %s" % (name, p.returncode, want_rc, p.stderr.strip()))
+    if asked != want_asked:
+        bad.append("%s: asked %r, want %r" % (name, asked, want_asked))
+    if want_status is None:
+        continue
+    try:
+        out = json.loads(p.stdout)
+    except ValueError:
+        bad.append("%s: output is not JSON: %r" % (name, p.stdout[:200]))
+        continue
+    got = [i.get("issueStatus", "absent") for i in out["items"]] if "items" in out else [out.get("issueStatus", "absent")]
+    if got != want_status:
+        bad.append("%s: issueStatus %r, want %r" % (name, got, want_status))
+    noted = any(NOTE in w for w in out.get("warnings", []))
+    if noted != want_note:
+        bad.append("%s: the note that statuses went unread is %s" % (name, "given" if noted else "missing"))
+print("; ".join(bad) or "ok")
+STATUS_PY
+  is_got="$(python3 "$is_tmp/status.py" "$is_tmp" 2>&1)"
+  rm -rf "$is_tmp"
+  if [[ "$is_got" == ok ]]; then
+    pass "issue status a task's own status is read, and a read refused over it is made once more without it"
+  else
+    fail "issue status gh_tasks_board.sh or gh_tasks_show.sh misread the issue status: $is_got"
+  fi
+fi
+
 # The central invariant of the plugin layout: a SKILL.md must name its scripts
 # by bare name only. `bin/` is on the Bash tool's PATH, so the bare name is what
 # runs and what the permission rules approve; a path-qualified call prompts even

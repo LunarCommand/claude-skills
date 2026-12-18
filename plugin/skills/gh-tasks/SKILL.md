@@ -60,6 +60,18 @@ Run each on its own — never chain them.
 - **History lives in comments.** A change of mind, a correction, a ruling
   reversed: each is a comment. The body says only what is true now, so a
   question about *why* something changed is answered from comments.
+- **An issue has a status of its own,** kept by GitHub and separate from any
+  board's Status field, so the two can disagree. Both readers report it on each
+  task as `issueStatus`: its `name`, and its `category`, one of `backlog`,
+  `planned`, `started`, `completed`, `not_planned` and `duplicate`, the last
+  three being closed. GitHub may add categories. It is `null` for an issue
+  without one, and older issues often have none. When the two statuses
+  disagree, report both rather than picking one.
+
+  GitHub marks issue statuses as a preview, so a read that fails while asking
+  for them is made again without them. A warning then says so, and every
+  `issueStatus` is `null` because it was not read. Never report that as tasks
+  having no status.
 
 ## Reading the board
 
@@ -103,7 +115,8 @@ visibility mismatch, or fields that went unread.
 
 ## Reading one task
 
-`gh_tasks_show.sh` prints one JSON object: `issue`, `title`, `state`, `url`,
+`gh_tasks_show.sh` prints one JSON object: `issue`, `title`, `state`,
+`issueStatus`, `url`,
 `repo`, `visibility`, `repoResolution`, `boardReadComplete`, `author`,
 `createdAt`, `closedAt`,
 `warnings`, `labels`, `assignees`, `parent`, `subIssues` as
@@ -279,10 +292,11 @@ after the issue exists, and a failure there names the task that was created:
 repeat that to the user, because the task is real and its fields are not what
 was asked for. `gh_tasks_update.sh` reports the same way when it stops part way.
 
-Not implemented, and worth saying plainly rather than working around: reopening
-a closed task, clearing a parent, multi-select fields, changing a body, moving a
-task to the bottom of the order, adding an existing issue to the board, creating
-a field, and removing, renaming or recolouring an option.
+Not implemented, and worth saying plainly rather than working around: setting an
+issue's own status, reopening a closed task, clearing a parent, multi-select
+fields, changing a body, moving a task to the bottom of the order, adding an
+existing issue to the board, creating a field, and removing, renaming or
+recolouring an option.
 
 ## Answering "where are we"
 
