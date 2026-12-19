@@ -773,24 +773,26 @@ gh_tasks_milestone_lookup() {
     -f q="$want" -f query="$GH_TASKS_MILESTONE_QUERY" --jq "$GH_TASKS_MILESTONE_JQ"
 }
 
-# Picks the milestone titled $2 from the MILESTONE lines in $1, exactly first
-# and then ignoring case, and prints "id<TAB>state<TAB>title". GitHub allows two
-# titles that differ only in case, so more than one candidate at the level that
-# matched is refused rather than chosen. Returns 2 when nothing matched, so the
-# caller can list what does exist, and 1 for every other refusal.
-gh_tasks_milestone_pick() {
-  local lines="$1" want="$2" repo="$3" out kind
+# Finds the name $5 among the lines of $1 tagged $2, whose name runs from
+# column $4 to the end, exactly first and then ignoring case. GitHub allows two
+# names that differ only in case, so more than one candidate at the level that
+# matched is a tie rather than a choice. The line tagged $3 says how many exist,
+# so a case-folded match is not trusted when some went unread. Prints one of:
+# HIT and the matched line's columns from 2 on, AMBIG and a name per candidate,
+# UNREAD with the counts, or NONE.
+gh_tasks_name_match() {
   # ENVIRON, not -v: awk reads backslash escapes in a -v value, which would
   # change a name holding a backslash before it was compared. The "" keeps it
   # text, since awk compares two number-like strings as numbers: 1.1 == 1.10.
-  out="$(printf '%s\n' "$lines" | GH_TASKS_WANT="$want" awk -F'\t' '
-    BEGIN { want = ENVIRON["GH_TASKS_WANT"] "" }
-    $1 == "MILESTONESTOTAL" { total = $2 + 0 }
-    $1 == "MILESTONE" {
-      t = $4; for (i = 5; i <= NF; i++) t = t "\t" $i
+  printf '%s\n' "$1" | GH_TASKS_WANT="$5" awk -F'\t' -v tag="$2" -v ttag="$3" -v col="$4" '
+    BEGIN { want = ENVIRON["GH_TASKS_WANT"] ""; col += 0 }
+    $1 == ttag { total = $2 + 0 }
+    $1 == tag {
+      t = $col; for (i = col + 1; i <= NF; i++) t = t "\t" $i
+      row = $2; for (i = 3; i <= NF; i++) row = row "\t" $i
       read_n++
-      if (t == want) { ne++; exact = $2 "\t" $3 "\t" t; et[ne] = t }
-      else if (tolower(t) == tolower(want)) { nf++; fold = $2 "\t" $3 "\t" t; ft[nf] = t }
+      if (t == want) { ne++; exact = row; et[ne] = t }
+      else if (tolower(t) == tolower(want)) { nf++; fold = row; ft[nf] = t }
     }
     END {
       if (ne == 1) { print "HIT\t" exact; exit }
@@ -799,7 +801,15 @@ gh_tasks_milestone_pick() {
       if (nf == 1) { print "HIT\t" fold; exit }
       if (nf > 1)  { for (i = 1; i <= nf; i++) print "AMBIG\t" ft[i]; exit }
       print "NONE"
-    }')"
+    }'
+}
+
+# Picks the milestone titled $2 from the MILESTONE lines in $1 and prints
+# "id<TAB>state<TAB>title". Returns 2 when nothing matched, so the caller can
+# list what does exist, and 1 for every other refusal.
+gh_tasks_milestone_pick() {
+  local lines="$1" want="$2" repo="$3" out kind
+  out="$(gh_tasks_name_match "$lines" MILESTONE MILESTONESTOTAL 4 "$want")"
   kind="${out%%$'\t'*}"
   case "$kind" in
     (HIT) printf '%s' "${out#HIT$'\t'}"; return 0 ;;
@@ -813,6 +823,61 @@ gh_tasks_milestone_pick() {
     (*)
       echo "Error: $repo has no milestone titled '$want'." >&2
       return 2 ;;
+  esac
+  return 1
+}
+
+# The repository's issue statuses and the issue's own, as tagged lines. Only a
+# run that sets a status reads them: the schema marks them as public preview,
+# and a run that does not need them should not fail when they change. A
+# category's state says whether the status closes the issue, which holds for a
+# category GitHub adds later as well as for the ones it has now.
+GH_TASKS_STATUS_QUERY='query($owner: String!, $name: String!, $num: Int!) {
+  repository(owner: $owner, name: $name) {
+    planningStatuses(first: 100) {
+      totalCount
+      nodes { id name category { state } }
+    }
+    issue(number: $num) { status { id name } viewerCanSetStatus }
+  }
+}'
+GH_TASKS_STATUS_JQ='
+  (.data.repository) as $r |
+  "CURRENTID\t\($r.issue.status.id // "")",
+  "CURRENT\t\($r.issue.status.name // "" | gsub("[\r\n]"; "\ufffd"))",
+  "CANSET\t\($r.issue.viewerCanSetStatus // false)",
+  "STATUSESTOTAL\t\($r.planningStatuses.totalCount // 0)",
+  (($r.planningStatuses.nodes // [])[] | "STATUS\t\(.id)\t\(.category.state)\t\(.name | gsub("[\r\n]"; "\ufffd"))")'
+
+# Prints the tagged lines above for issue $2 in repository $1. Returns
+# gh_tasks_api's status.
+gh_tasks_status_lookup() {
+  gh_tasks_api -f owner="${1%%/*}" -f name="${1#*/}" -F num="$2" \
+    -f query="$GH_TASKS_STATUS_QUERY" --jq "$GH_TASKS_STATUS_JQ"
+}
+
+# Picks the status named $2 from the STATUS lines in $1 and prints
+# "id<TAB>state<TAB>name", where state is OPEN for a status that keeps the issue
+# open. Every refusal returns 1, and one for a name matching nothing lists the
+# repository's statuses.
+gh_tasks_status_pick() {
+  local lines="$1" want="$2" repo="$3" out kind
+  out="$(gh_tasks_name_match "$lines" STATUS STATUSESTOTAL 4 "$want")"
+  kind="${out%%$'\t'*}"
+  case "$kind" in
+    (HIT) printf '%s' "${out#HIT$'\t'}"; return 0 ;;
+    (AMBIG)
+      echo "Error: more than one issue status on $repo is named '$want':" >&2
+      printf '%s\n' "$out" | awk '{ sub(/^AMBIG\t/, "    "); print }' >&2
+      echo "  Name it with the exact case it has." >&2 ;;
+    (UNREAD)
+      echo "Error: $repo has more issue statuses than were read, and none of those" >&2
+      echo "  read is named exactly '$want'. Name it exactly." >&2 ;;
+    (*)
+      echo "Error: $repo has no issue status named '$want'. Its statuses:" >&2
+      printf '%s\n' "$lines" | awk -F'\t' '$1 == "STATUS" {
+        t = $4; for (i = 5; i <= NF; i++) t = t "\t" $i
+        print "    " t ($3 == "OPEN" ? "" : " (closes the issue)") }' >&2 ;;
   esac
   return 1
 }

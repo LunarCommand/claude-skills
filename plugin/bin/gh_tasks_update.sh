@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Changes one task: its board fields, its title and milestone, a note appended
-# as a comment, its parent.
+# Changes one task: its board fields, its title, milestone and status, a note
+# appended as a comment, its parent.
 # Usage: gh_tasks_update.sh <issue_number> [--field "Name=Value"]...
 #                           [--clear "Name"]... [--title "..."]
-#                           [--milestone "name"|none] [--note "text"] [--parent N]
+#                           [--milestone "name"|none] [--status "name"]
+#                           [--note "text"] [--parent N]
 #                           [--repo owner/name] [--owner login --number N]
 #                           [--dry-run] [--public-ok]
 set -euo pipefail
@@ -13,8 +14,8 @@ usage() {
 Usage: gh_tasks_update.sh <issue_number> [options]
 
 Changes one task and prints what it changed as JSON. Field values, the title,
-the milestone and the parent are set; a note is appended as a comment, never
-replacing the body.
+the milestone, the issue's status and the parent are set; a note is appended as
+a comment, never replacing the body.
 
 Options:
   --field "Name=Value"   set a board field, repeatable
@@ -22,6 +23,9 @@ Options:
   --title "..."          rename the issue; give --note too, saying why
   --milestone "name"     set the issue's milestone, matched exactly and then
                          ignoring case; "none" clears it
+  --status "name"        set the issue's own status, one that keeps it open,
+                         matched exactly and then ignoring case. A board's
+                         Status field is separate: set it with --field
   --note "text"          append a comment
   --parent N             make issue N this task's parent
   --repo owner/name      the repository holding the task (default: the current
@@ -48,8 +52,12 @@ Every field name and value, the milestone, and that the parent exists are
 checked before anything is written. GitHub can still refuse a write no check
 foresees, such as a parent that would make a loop, and the output then names
 what had already been applied. The writes go in this order: board fields,
-parent, title, milestone, and the note last, so a note explaining a rename posts
-only once the rename has landed.
+parent, title, milestone, status, and the note last, so a note explaining a
+change posts only once the change has landed.
+
+--status refuses a status that closes the issue, such as Done, and a closed
+issue: closing is gh_tasks_close.sh's, and reopening is not implemented. Issue
+statuses are a GitHub preview feature, read only when --status is given.
 
 A change to board fields alone needs --public-ok only when the board is
 public. A field value lives on the board, so a private board keeps it private
@@ -98,6 +106,8 @@ TITLE_NEW=""
 HAVE_TITLE=0
 MS_WANT=""
 HAVE_MS=0
+STATUS_WANT=""
+HAVE_STATUS=0
 DRY=0
 PUBLIC_OK=0
 SETS=()
@@ -105,7 +115,7 @@ CLEARS=()
 
 # Read by gh_tasks_need_value: a flag written where a value belongs is refused
 # rather than consumed as that value.
-GH_TASKS_FLAGS="--field --clear --title --milestone --note --parent --repo --owner --number --dry-run --public-ok"
+GH_TASKS_FLAGS="--field --clear --title --milestone --status --note --parent --repo --owner --number --dry-run --public-ok"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -113,6 +123,7 @@ while [[ $# -gt 0 ]]; do
     (--clear)     gh_tasks_need_value --clear $# "${2:-}" "$GH_TASKS_FLAGS"; CLEARS+=("$2"); shift 2 ;;
     (--title)     gh_tasks_need_value --title $# "${2:-}" "$GH_TASKS_FLAGS"; TITLE_NEW="$2"; HAVE_TITLE=1; shift 2 ;;
     (--milestone) gh_tasks_need_value --milestone $# "${2:-}" "$GH_TASKS_FLAGS"; MS_WANT="$2"; HAVE_MS=1; shift 2 ;;
+    (--status)    gh_tasks_need_value --status $# "${2:-}" "$GH_TASKS_FLAGS"; STATUS_WANT="$2"; HAVE_STATUS=1; shift 2 ;;
     (--note)      gh_tasks_need_value --note $# "${2:-}" "$GH_TASKS_FLAGS"; NOTE="$2"; shift 2 ;;
     (--parent)    gh_tasks_need_value --parent $# "${2:-}" "$GH_TASKS_FLAGS"; PARENT="$2"; shift 2 ;;
     (--repo)      gh_tasks_need_value --repo $# "${2:-}" "$GH_TASKS_FLAGS"; REPO="$2"; shift 2 ;;
@@ -151,8 +162,8 @@ if { [[ -n "$LOGIN" ]] && [[ -z "$NUMBER" ]]; } || { [[ -z "$LOGIN" ]] && [[ -n 
   exit 1
 fi
 if [[ ${#SETS[@]} -eq 0 && ${#CLEARS[@]} -eq 0 && -z "$NOTE" && -z "$PARENT" \
-      && "$HAVE_TITLE" -eq 0 && "$HAVE_MS" -eq 0 ]]; then
-  echo "Error: nothing to change. Give --field, --clear, --title, --milestone, --note or --parent." >&2
+      && "$HAVE_TITLE" -eq 0 && "$HAVE_MS" -eq 0 && "$HAVE_STATUS" -eq 0 ]]; then
+  echo "Error: nothing to change. Give --field, --clear, --title, --milestone, --status, --note or --parent." >&2
   exit 1
 fi
 if [[ "$HAVE_TITLE" -eq 1 ]]; then
@@ -176,6 +187,10 @@ if [[ "$HAVE_MS" -eq 1 ]]; then
     exit 1
   fi
   [[ "$(printf '%s' "$MS_WANT" | tr '[:upper:]' '[:lower:]')" == none ]] && MS_CLEAR=1
+fi
+if [[ "$HAVE_STATUS" -eq 1 && -z "${STATUS_WANT//[[:space:]]/}" ]]; then
+  echo "Error: --status needs a name." >&2
+  exit 1
 fi
 for spec in ${SETS[@]+"${SETS[@]}"}; do
   case "$spec" in
@@ -376,10 +391,48 @@ if [[ "$HAVE_MS" -eq 1 ]]; then
   fi
 fi
 
+# The status is settled here too, so a name the repository does not have, or
+# one that would close the issue, refuses while nothing has changed.
+ST_ID=""
+ST_NAME=""
+ST_FROM=""
+ST_SKIP=0
+if [[ "$HAVE_STATUS" -eq 1 ]]; then
+  if [[ "$STATE" != OPEN ]]; then
+    echo "Error: #$ISSUE is closed. Its status is set here only while it is open, and" >&2
+    echo "  reopening is not implemented. Nothing was written." >&2
+    exit 1
+  fi
+  SSTATUS=0
+  ST_LINES="$(gh_tasks_status_lookup "$REPO" "$ISSUE")" || SSTATUS=$?
+  if [[ "$SSTATUS" -ne 0 ]]; then
+    [[ "$SSTATUS" -eq 77 ]] \
+      || echo "  Reading $REPO's issue statuses failed. They are a GitHub preview feature, so GitHub may have changed them." >&2
+    exit "$SSTATUS"
+  fi
+  if [[ "$(gh_tasks_resolved "$ST_LINES" CANSET)" != true ]]; then
+    echo "Error: GitHub says this account cannot set #$ISSUE's status. Nothing was written." >&2
+    exit 1
+  fi
+  PICKED="$(gh_tasks_status_pick "$ST_LINES" "$STATUS_WANT" "$REPO")" || exit 1
+  IFS=$'\t' read -r ST_ID ST_STATE ST_NAME <<<"$PICKED"
+  if [[ "$ST_STATE" != OPEN ]]; then
+    echo "Error: the status '$ST_NAME' closes the issue, and closing through a status is" >&2
+    echo "  not implemented. Close it with gh_tasks_close.sh, which posts the note first." >&2
+    exit 1
+  fi
+  ST_FROM="$(gh_tasks_resolved "$ST_LINES" CURRENT)"
+  if [[ "$(gh_tasks_resolved "$ST_LINES" CURRENTID)" == "$ST_ID" ]]; then
+    ST_SKIP=1
+    add_warning "issue #$ISSUE already has the status '$ST_NAME'; nothing was sent for it"
+  fi
+fi
+
 DIRECT=0
 [[ -n "$NOTE" || -n "$PARENT" ]] && DIRECT=1
 [[ "$HAVE_TITLE" -eq 1 && "$TITLE_SKIP" -eq 0 ]] && DIRECT=1
 [[ "$HAVE_MS" -eq 1 && "$MS_SKIP" -eq 0 ]] && DIRECT=1
+[[ "$HAVE_STATUS" -eq 1 && "$ST_SKIP" -eq 0 ]] && DIRECT=1
 ISSUE_WRITE="$(gh_tasks_issue_write "$DIRECT" "$STATUS_SET" "$AUTOCLOSE" "$STATE")"
 # Said ahead of a refusal as well as in the warnings, so a dry run that refuses
 # still says the change can close the issue.
@@ -554,6 +607,23 @@ if [[ "$HAVE_MS" -eq 1 && "$MS_SKIP" -eq 0 ]]; then
     [[ -n "$MUT_OUT" ]] || { echo "Error: setting #$ISSUE's milestone returned none." >&2; report_partial; exit 1; }
   fi
   record "$ENTRY"
+fi
+
+if [[ "$HAVE_STATUS" -eq 1 && "$ST_SKIP" -eq 0 ]]; then
+  ST_FROM_JSON=null
+  [[ -n "$ST_FROM" ]] && ST_FROM_JSON="$(gh_tasks_json_string "$ST_FROM")"
+  ST_TO="$ST_NAME"
+  if [[ "$DRY" -eq 0 ]]; then
+    PENDING="{\"issueStatus\": {\"from\": $ST_FROM_JSON, \"to\": $(gh_tasks_json_string "$ST_NAME")}}"
+    mutate -f i="$ISSUE_ID" -f s="$ST_ID" \
+      -f query='mutation($i: ID!, $s: ID!) {
+        setIssueStatus(input: {issueId: $i, statusId: $s}) { issue { status { name } } }
+      }' --jq '.data.setIssueStatus.issue.status.name // "" | gsub("[\r\n]"; "\ufffd")'
+    [[ -n "$MUT_OUT" ]] || { echo "Error: setting #$ISSUE's status returned none." >&2; report_partial; exit 1; }
+    # Reported as GitHub stored it, rather than as it was sent.
+    ST_TO="$MUT_OUT"
+  fi
+  record "{\"issueStatus\": {\"from\": $ST_FROM_JSON, \"to\": $(gh_tasks_json_string "$ST_TO")}}"
 fi
 
 if [[ -n "$NOTE" ]]; then

@@ -54,7 +54,15 @@ This project follows [Keep a Changelog](https://keepachangelog.com/) loosely and
   `issueStatus`, with its name and category, or `null` for an issue that has
   none. GitHub marks the feature as a preview, so a read that fails while asking
   for it is made again without it, and a warning says the statuses were not
-  read. Setting it is not implemented yet. (#85)
+  read. (#85)
+- **A task's issue status can be set.** `gh_tasks_update.sh --status "In
+  progress"` sets the issue's own status, matched against the repository's
+  statuses exactly and then ignoring case. The skill now treats that status as
+  the task's, and the board's Status as a field like any other. A status that
+  closes the issue is refused with a pointer to `gh_tasks_close.sh`, as is a
+  closed issue, and a public repository needs `--public-ok`. Only a run given
+  `--status` reads the statuses, so other changes keep working if GitHub alters
+  the preview. (#85)
 - **A name holding a line break can no longer pass for the scripts' own data.**
   The scripts read GitHub's answers as tagged lines, with a field, option,
   label, milestone or workflow name last on its line. A line break inside such

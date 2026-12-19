@@ -1778,6 +1778,195 @@ STATUS_PY
   fi
 fi
 
+# gh_tasks_status_pick decides which issue status a name means, on fixed lines.
+# A tie or an unread list refuses rather than choosing, and the closing state
+# comes back with the pick so the caller can refuse it.
+sp_got="$(
+  # shellcheck source=../plugin/bin/lib/gh_tasks_lib.sh
+  . plugin/bin/lib/gh_tasks_lib.sh
+  pick() {
+    local r rc=0
+    r="$(gh_tasks_status_pick "$1" "$2" o/r 2>/dev/null)" || rc=$?
+    printf '%s %s\n' "$rc" "$(printf '%s' "$r" | tr '\t' '|')"
+  }
+  L=$'STATUSESTOTAL\t3\nSTATUS\tS1\tOPEN\tIn progress\nSTATUS\tS2\tOPEN\tin progress\nSTATUS\tS3\tCLOSED\tDone'
+  pick "$L" "In progress"; pick "$L" "IN PROGRESS"; pick "$L" "done"; pick "$L" "Nope"
+  L=$'STATUSESTOTAL\t150\nSTATUS\tS9\tOPEN\tTodo'
+  pick "$L" "todo"; pick "$L" "Todo"
+)"
+sp_want=$'0 S1|OPEN|In progress\n1 \n0 S3|CLOSED|Done\n1 \n1 \n0 S9|OPEN|Todo'
+if [[ "$sp_got" == "$sp_want" ]]; then
+  pass "status pick  exact before case-folded; a tie, an unread list and no match refuse"
+else
+  fail "status pick  gh_tasks_status_pick chose wrongly (rc id|state|name, one per case):"
+  diff <(printf '%s\n' "$sp_want") <(printf '%s\n' "$sp_got") | sed 's/^/        /'
+fi
+
+# gh_tasks_update.sh --status, against a stub gh that answers each call from a
+# fixture through the script's own --jq. `calls` records each call as Q for a
+# query or M for a mutation, so a refusal that still wrote shows up even when
+# the exit code would not, and `sent` records the status ID the mutation
+# carried.
+if ! command -v jq >/dev/null 2>&1; then
+  warn "status set   skipped: jq is not installed, and the stub gh needs it to apply the script's --jq"
+else
+  ss_tmp=$(mktemp -d "${TMPDIR:-/tmp}/validate-setstatus.XXXXXX") \
+    || { echo "validate.sh: cannot create a temporary directory under ${TMPDIR:-/tmp}" >&2; exit 1; }
+  cat > "$ss_tmp/setstatus.py" <<'SETSTATUS_PY'
+import json, os, subprocess, sys
+
+tmp = sys.argv[1]
+stub = os.path.join(tmp, "bin")
+os.mkdir(stub)
+GH = r"""#!/usr/bin/env bash
+d="$SS_CASE"
+expr=""
+query=""
+sid=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    (--jq) expr="$2"; shift 2 ;;
+    (-f|-F)
+      case "$2" in
+        (query=*) query="${2#query=}" ;;
+        (s=*) sid="${2#s=}" ;;
+      esac
+      shift 2 ;;
+    (*) shift ;;
+  esac
+done
+n=$(( $(cat "$d/count" 2>/dev/null || echo 0) + 1 ))
+echo "$n" > "$d/count"
+case "$query" in
+  (mutation*) printf '%s' M >> "$d/calls" ;;
+  (*) printf '%s' Q >> "$d/calls" ;;
+esac
+if [ -n "$sid" ]; then printf '%s' "$sid" >> "$d/sent"; fi
+f="$d/call.$n"
+if [ -e "$f.scope" ]; then
+  echo "gh: your token is missing required scopes [read:project]" >&2; exit 1
+fi
+if [ -e "$f.fail" ]; then echo "gh: HTTP 502 (stub)" >&2; exit 1; fi
+exec jq -r "$expr" "$f.json"
+"""
+with open(os.path.join(stub, "gh"), "w") as fh:
+    fh.write(GH)
+os.chmod(os.path.join(stub, "gh"), 0o755)
+
+def resolve(state="OPEN", vis="PRIVATE"):
+    return {"data": {
+        "repositoryOwner": {"projectV2": {"id": "P1", "number": 5, "title": "Board", "url": "u",
+                                          "public": False, "fields": {"totalCount": 0, "nodes": []}}},
+        "repository": {"id": "R1", "nameWithOwner": "o/r", "visibility": vis, "hasIssuesEnabled": True,
+                       "labels": {"totalCount": 0, "nodes": []},
+                       "issue": {"id": "I1", "number": 7, "title": "t", "state": state, "url": "u",
+                                 "parent": None,
+                                 "projectItems": {"totalCount": 1,
+                                                  "nodes": [{"id": "IT1", "project": {"id": "P1", "number": 5}}]}}}}}
+
+def statuses(current="S2", canset=True):
+    nodes = [("S1", "Todo", "OPEN"), ("S2", "Backlog", "OPEN"), ("S4", "In progress", "OPEN"),
+             ("S5", "Done", "CLOSED")]
+    cur = next(({"id": i, "name": n} for i, n, _ in nodes if i == current), None)
+    return {"data": {"repository": {
+        "planningStatuses": {"totalCount": len(nodes),
+                             "nodes": [{"id": i, "name": n, "category": {"state": s}} for i, n, s in nodes]},
+        "issue": {"status": cur, "viewerCanSetStatus": canset}}}}
+
+def stored(name):
+    return {"data": {"setIssueStatus": {"issue": {"status": None if name is None else {"name": name}}}}}
+
+COMMENT = {"data": {"addComment": {"commentEdge": {"node": {"url": "https://c"}}}}}
+RUN = ["plugin/bin/gh_tasks_update.sh", "7", "--repo", "o/r", "--owner", "acme", "--number", "5"]
+SET = RUN + ["--status", "in progress"]
+OK = {"call.1.json": resolve(), "call.2.json": statuses(), "call.3.json": stored("In progress")}
+MOVED = [{"issueStatus": {"from": "Backlog", "to": "In progress"}}]
+
+# (name, args, files, exit, calls, sent, applied or planned, a warning, a line of stderr)
+CASES = [
+    ("set", SET, OK, 0, "QQM", "S4", MOVED, None, None),
+    ("exact", RUN + ["--status", "In progress"], OK, 0, "QQM", "S4", MOVED, None, None),
+    ("stored-name", SET, dict(OK, **{"call.3.json": stored("In Progress")}), 0, "QQM", "S4",
+     [{"issueStatus": {"from": "Backlog", "to": "In Progress"}}], None, None),
+    ("from-none", SET, dict(OK, **{"call.2.json": statuses(current=None)}), 0, "QQM", "S4",
+     [{"issueStatus": {"from": None, "to": "In progress"}}], None, None),
+    ("dry-run", SET + ["--dry-run"], OK, 0, "QQ", "", MOVED, None, None),
+    ("same", RUN + ["--status", "backlog"], OK, 0, "QQ", "", [], "already has the status", None),
+    ("with-note", SET + ["--note", "why"], dict(OK, **{"call.4.json": COMMENT}), 0, "QQMM", "S4",
+     MOVED + [{"comment": "https://c"}], None, None),
+    ("no-status", RUN + ["--note", "why"], {"call.1.json": resolve(), "call.2.json": COMMENT}, 0, "QM", "",
+     [{"comment": "https://c"}], None, None),
+    ("closing", RUN + ["--status", "done"], OK, 1, "QQ", "", None, None, "closes the issue"),
+    ("closed-issue", SET, {"call.1.json": resolve(state="CLOSED")}, 1, "Q", "", None, None, "is closed"),
+    ("cannot-set", SET, dict(OK, **{"call.2.json": statuses(canset=False)}), 1, "QQ", "", None, None,
+     "cannot set"),
+    ("no-match", RUN + ["--status", "Nope"], OK, 1, "QQ", "", None, None, "Done (closes the issue)"),
+    ("empty-name", RUN + ["--status", " "], OK, 1, "", "", None, None, "needs a name"),
+    ("public", SET, dict(OK, **{"call.1.json": resolve(vis="PUBLIC")}), 78, "QQ", "", None, None,
+     "--public-ok"),
+    ("public-ok", SET + ["--public-ok"], dict(OK, **{"call.1.json": resolve(vis="PUBLIC")}), 0, "QQM", "S4",
+     MOVED, None, None),
+    ("lookup-fails", SET, {"call.1.json": resolve(), "call.2.fail": ""}, 1, "QQ", "", None, None,
+     "preview feature"),
+    ("lookup-scope", SET, {"call.1.json": resolve(), "call.2.scope": ""}, 77, "QQ", "", None, None, None),
+    ("send-fails", SET, dict(OK, **{"call.3.fail": ""}), 1, "QQM", "S4", None, None,
+     "may or may not have landed"),
+    ("empty-answer", SET, dict(OK, **{"call.3.json": stored(None)}), 1, "QQM", "S4", None, None,
+     "returned none"),
+]
+
+bad = []
+for name, args, files, want_rc, want_calls, want_sent, want_done, want_warn, want_err in CASES:
+    d = os.path.join(tmp, name)
+    os.mkdir(d)
+    for fn, body in files.items():
+        with open(os.path.join(d, fn), "w") as fh:
+            fh.write(body if isinstance(body, str) else json.dumps(body))
+    env = dict(os.environ, PATH=stub + os.pathsep + os.environ["PATH"], HOME=d, SS_CASE=d,
+               GH_TASKS_CONFIG=os.path.join(d, "none.conf"))
+    try:
+        p = subprocess.run(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           universal_newlines=True, timeout=30)
+    except subprocess.TimeoutExpired:
+        bad.append("%s: still running after 30s" % name)
+        continue
+    def read(fn):
+        path = os.path.join(d, fn)
+        return open(path).read() if os.path.exists(path) else ""
+    if p.returncode != want_rc:
+        bad.append("%s: exit %s, want %s: %s" % (name, p.returncode, want_rc, p.stderr.strip()[-300:]))
+    if read("calls") != want_calls:
+        bad.append("%s: calls %r, want %r" % (name, read("calls"), want_calls))
+    if read("sent") != want_sent:
+        bad.append("%s: sent %r, want %r" % (name, read("sent"), want_sent))
+    if want_err is not None and want_err not in p.stderr:
+        bad.append("%s: stderr lacks %r: %s" % (name, want_err, p.stderr.strip()[-300:]))
+    if want_rc == 77 and "preview feature" in p.stderr:
+        bad.append("%s: a missing scope is blamed on the preview feature" % name)
+    if want_done is None:
+        continue
+    try:
+        out = json.loads(p.stdout)
+    except ValueError:
+        bad.append("%s: output is not JSON: %r" % (name, p.stdout[:200]))
+        continue
+    done = out.get("planned" if "--dry-run" in args else "applied")
+    if done != want_done:
+        bad.append("%s: %r, want %r" % (name, done, want_done))
+    warned = [w for w in out.get("warnings", []) if want_warn and want_warn in w]
+    if bool(want_warn) != bool(warned):
+        bad.append("%s: warnings %r" % (name, out.get("warnings")))
+print("; ".join(bad) or "ok")
+SETSTATUS_PY
+  ss_got="$(python3 "$ss_tmp/setstatus.py" "$ss_tmp" 2>&1)"
+  rm -rf "$ss_tmp"
+  if [[ "$ss_got" == ok ]]; then
+    pass "status set   only an open status is set, on an open issue, and only --status reads statuses"
+  else
+    fail "status set   gh_tasks_update.sh --status misbehaved: $ss_got"
+  fi
+fi
+
 # The central invariant of the plugin layout: a SKILL.md must name its scripts
 # by bare name only. `bin/` is on the Bash tool's PATH, so the bare name is what
 # runs and what the permission rules approve; a path-qualified call prompts even
