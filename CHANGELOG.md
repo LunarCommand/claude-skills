@@ -74,8 +74,9 @@ This project follows [Keep a Changelog](https://keepachangelog.com/) loosely and
   including a change to board fields alone, which writes nothing to the issue.
   A field value is as visible as the board that holds it, so a field-only change
   is now judged by the board: it needs `--public-ok` on a public board and not
-  on a private one. A note, title, milestone or parent still follows the
-  repository, and so does Status on a board that can close the issue, below.
+  on a private one. A note, title, milestone, issue status or parent still
+  follows the repository, and so does Status on a board that can close the
+  issue, below.
 - **`gh_tasks_update.sh` no longer closes a task silently through Status.**
   GitHub turns on an "Auto-close issue" workflow for every new board, which
   closes an issue when its Status reaches the board's done value, about a

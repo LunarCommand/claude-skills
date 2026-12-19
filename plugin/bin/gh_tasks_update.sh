@@ -51,8 +51,8 @@ assignees are not written yet, and neither are multi-select fields.
 Every field name and value, the milestone, and that the parent exists are
 checked before anything is written. GitHub can still refuse a write no check
 foresees, such as a parent that would make a loop, and the output then names
-what had already been applied. The writes go in this order: board fields,
-parent, title, milestone, status, and the note last, so a note explaining a
+what had already been applied. The writes go in this order: status, board
+fields, parent, title, milestone, and the note last, so a note explaining a
 change posts only once the change has landed.
 
 --status refuses a status that closes the issue, such as Done, and a closed
@@ -398,17 +398,24 @@ ST_NAME=""
 ST_FROM=""
 ST_SKIP=0
 if [[ "$HAVE_STATUS" -eq 1 ]]; then
+  if [[ "$STATE" == OPEN ]]; then
+    SSTATUS=0
+    ST_LINES="$(gh_tasks_status_lookup "$REPO" "$ISSUE")" || SSTATUS=$?
+    if [[ "$SSTATUS" -ne 0 ]]; then
+      if [[ "$SSTATUS" -ne 77 ]]; then
+        echo "  Reading $REPO's issue statuses failed, so nothing was written. A retry may work." >&2
+        echo "  If the error above names a field or type that does not exist, GitHub has" >&2
+        echo "  changed issue statuses, which are a preview feature." >&2
+      fi
+      exit "$SSTATUS"
+    fi
+    # Read again with the statuses, since the issue may have closed meanwhile.
+    [[ "$(gh_tasks_resolved "$ST_LINES" ISSUESTATE)" == CLOSED ]] && STATE=CLOSED
+  fi
   if [[ "$STATE" != OPEN ]]; then
     echo "Error: #$ISSUE is closed. Its status is set here only while it is open, and" >&2
     echo "  reopening is not implemented. Nothing was written." >&2
     exit 1
-  fi
-  SSTATUS=0
-  ST_LINES="$(gh_tasks_status_lookup "$REPO" "$ISSUE")" || SSTATUS=$?
-  if [[ "$SSTATUS" -ne 0 ]]; then
-    [[ "$SSTATUS" -eq 77 ]] \
-      || echo "  Reading $REPO's issue statuses failed. They are a GitHub preview feature, so GitHub may have changed them." >&2
-    exit "$SSTATUS"
   fi
   if [[ "$(gh_tasks_resolved "$ST_LINES" CANSET)" != true ]]; then
     echo "Error: GitHub says this account cannot set #$ISSUE's status. Nothing was written." >&2
@@ -416,9 +423,15 @@ if [[ "$HAVE_STATUS" -eq 1 ]]; then
   fi
   PICKED="$(gh_tasks_status_pick "$ST_LINES" "$STATUS_WANT" "$REPO")" || exit 1
   IFS=$'\t' read -r ST_ID ST_STATE ST_NAME <<<"$PICKED"
-  if [[ "$ST_STATE" != OPEN ]]; then
+  if [[ "$ST_STATE" == CLOSED ]]; then
     echo "Error: the status '$ST_NAME' closes the issue, and closing through a status is" >&2
-    echo "  not implemented. Close it with gh_tasks_close.sh, which posts the note first." >&2
+    echo "  not implemented. Close it with gh_tasks_close.sh, which posts the note first," >&2
+    echo "  and give the --reason that fits: completed (the default), not-planned or duplicate." >&2
+    exit 1
+  fi
+  if [[ "$ST_STATE" != OPEN ]]; then
+    echo "Error: GitHub did not say whether the status '$ST_NAME' closes the issue, so it" >&2
+    echo "  was not set. Nothing was written." >&2
     exit 1
   fi
   ST_FROM="$(gh_tasks_resolved "$ST_LINES" CURRENT)"
@@ -499,9 +512,9 @@ report_partial() {
     printf '      %s\n' "$PENDING" >&2
   fi
   if [[ "$AUTOCLOSE" != false && "$STATUS_SENT" -eq 1 ]]; then
-    echo "  Status was set, so board $NUMBER's Auto-close workflow may still close #$ISSUE." >&2
+    echo "  The board's Status field was set, so board $NUMBER's Auto-close workflow may still close #$ISSUE." >&2
   elif [[ "$AUTOCLOSE" != false && "$PENDING_STATUS" -eq 1 ]]; then
-    echo "  Status may have been set, so board $NUMBER's Auto-close workflow may close #$ISSUE." >&2
+    echo "  The board's Status field may have been set, so board $NUMBER's Auto-close workflow may close #$ISSUE." >&2
   fi
 }
 MUT_OUT=""
@@ -523,6 +536,35 @@ mutate_field() {
   fi
   [[ -n "$MUT_OUT" ]] || { echo "Error: setting '$name' returned no item." >&2; report_partial; exit 1; }
 }
+
+# The status goes ahead of the board fields: a board Status write can make the
+# board's Auto-close workflow close the issue, and the status is only to be set
+# on an open one.
+if [[ "$HAVE_STATUS" -eq 1 && "$ST_SKIP" -eq 0 ]]; then
+  ST_FROM_JSON=null
+  [[ -n "$ST_FROM" ]] && ST_FROM_JSON="$(gh_tasks_json_string "$ST_FROM")"
+  ST_TO="$ST_NAME"
+  if [[ "$DRY" -eq 0 ]]; then
+    PENDING="{\"issueStatus\": {\"from\": $ST_FROM_JSON, \"to\": $(gh_tasks_json_string "$ST_NAME")}}"
+    mutate -f i="$ISSUE_ID" -f s="$ST_ID" \
+      -f query='mutation($i: ID!, $s: ID!) {
+        setIssueStatus(input: {issueId: $i, statusId: $s}) { issue { status { id name } } }
+      }' --jq '.data.setIssueStatus.issue.status | "\(.id // "")\t\(.name // "" | gsub("[\r\n]"; "\ufffd"))"'
+    # Reported as GitHub stored it, rather than as it was sent.
+    ST_TO="${MUT_OUT#*$'\t'}"
+    if [[ -z "${MUT_OUT%%$'\t'*}" ]]; then
+      echo "Error: setting #$ISSUE's status returned none." >&2
+      report_partial
+      exit 1
+    fi
+    if [[ "${MUT_OUT%%$'\t'*}" != "$ST_ID" ]]; then
+      echo "Error: asked for the status '$ST_NAME', but GitHub answered that #$ISSUE has '$ST_TO'." >&2
+      report_partial
+      exit 1
+    fi
+  fi
+  record "{\"issueStatus\": {\"from\": $ST_FROM_JSON, \"to\": $(gh_tasks_json_string "$ST_TO")}}"
+fi
 
 i=0
 while [[ "$i" -lt ${#SET_FID[@]} ]]; do
@@ -609,23 +651,6 @@ if [[ "$HAVE_MS" -eq 1 && "$MS_SKIP" -eq 0 ]]; then
   record "$ENTRY"
 fi
 
-if [[ "$HAVE_STATUS" -eq 1 && "$ST_SKIP" -eq 0 ]]; then
-  ST_FROM_JSON=null
-  [[ -n "$ST_FROM" ]] && ST_FROM_JSON="$(gh_tasks_json_string "$ST_FROM")"
-  ST_TO="$ST_NAME"
-  if [[ "$DRY" -eq 0 ]]; then
-    PENDING="{\"issueStatus\": {\"from\": $ST_FROM_JSON, \"to\": $(gh_tasks_json_string "$ST_NAME")}}"
-    mutate -f i="$ISSUE_ID" -f s="$ST_ID" \
-      -f query='mutation($i: ID!, $s: ID!) {
-        setIssueStatus(input: {issueId: $i, statusId: $s}) { issue { status { name } } }
-      }' --jq '.data.setIssueStatus.issue.status.name // "" | gsub("[\r\n]"; "\ufffd")'
-    [[ -n "$MUT_OUT" ]] || { echo "Error: setting #$ISSUE's status returned none." >&2; report_partial; exit 1; }
-    # Reported as GitHub stored it, rather than as it was sent.
-    ST_TO="$MUT_OUT"
-  fi
-  record "{\"issueStatus\": {\"from\": $ST_FROM_JSON, \"to\": $(gh_tasks_json_string "$ST_TO")}}"
-fi
-
 if [[ -n "$NOTE" ]]; then
   if [[ "$DRY" -eq 1 ]]; then
     record "{\"comment\": $(gh_tasks_json_string "$NOTE")}"
@@ -661,6 +686,8 @@ if [[ "$DRY" -eq 0 && "$STATUS_SET" -eq 1 && "$AUTOCLOSE" != false && "$STATE" =
     else
       add_warning "#$ISSUE is now CLOSED, most likely by board $NUMBER's Auto-close workflow answering the Status change; no note says why"
     fi
+    [[ "$HAVE_STATUS" -eq 1 ]] \
+      && add_warning "#$ISSUE had the status '$ST_NAME' before it closed, and closing may have replaced it"
   elif [[ -z "$NOW" ]]; then
     add_warning "could not read #$ISSUE's state after the change, so whether the board closed it is unknown"
   fi

@@ -152,7 +152,8 @@ Its `warnings` array follows the same rule as the board's: repeat it.
 ## Writing
 
 Every writer prints JSON saying what it did, under `applied` or, for a dry run,
-`planned`.
+`planned`. The exception is `gh_tasks_add.sh`, which lists the board fields it
+set under `fields` either way.
 
 **Draft first, show the user, then create.** A task's title and body are the
 user's words rather than yours, so propose them and wait before
@@ -161,8 +162,8 @@ existing task: propose it with a `--note` saying why it changed, and wait. The
 issue's timeline keeps the old title, but not the reason. A field or status
 change the user asked for in so many words needs no second confirmation — the
 instruction is the approval, and gating every status flip makes the tool tedious
-enough to abandon. A milestone the user named is that kind of change. The exception is a
-Status change that can close the task, below.
+enough to abandon. A milestone the user named is that kind of change. The
+exception is a Status change that can close the task, below.
 
 **"Set task 9 to in progress" sets the issue's status:**
 `gh_tasks_update.sh 9 --status "In progress"`. The name is matched against the
@@ -171,9 +172,9 @@ not have refuses and lists the ones it does. A status that closes the issue,
 such as Done, refuses and points at `gh_tasks_close.sh`, which posts the note
 first. So does a closed issue, since reopening is not implemented. The change
 is written to the issue, so a public repository needs `--public-ok`, and it
-leaves the board's Status alone: when the two now disagree, say so, and set the
-board's with `--field` only if the user asks. A status the issue already has
-sends nothing, and a warning says so.
+leaves the board's Status alone: say that the board's was not changed, and set
+it with `--field` only if the user asks. A status the issue already has sends
+nothing, and a warning says so.
 
 **The body is never rewritten.** A task's body says what is true now and its
 comments are its history, so a correction, a reversal or a change of mind is
@@ -182,6 +183,11 @@ comments are its history, so a correction, a reversal or a change of mind is
 **A new task lands at the end of board order**, which is the bottom of the
 queue. Board order is the working order, so say where it landed rather than
 implying it is next; `gh_tasks_move.sh` is what makes it next.
+
+**A new task starts at the status GitHub gives it**, normally Backlog.
+`gh_tasks_add.sh --field "Status=..."` sets only the board's Status. When the
+user wants the task started somewhere else, run
+`gh_tasks_update.sh <issue_number> --status "..."` once it exists.
 
 **Closing is the one write with no undo.** `gh_tasks_close.sh` posts the note
 first and then closes, so the reason lands in the task's history rather than
@@ -266,8 +272,8 @@ issue, and a field value is as visible as the board holding it. So a field
 change on a private board needs no `--public-ok`, even for an issue in a public
 repository, and a field change on a public board needs it, whatever the
 repository. Status can be the exception, below. Add a note or a parent to the
-same call, or a title or milestone that differs from the one the issue has, and
-the repository's rule applies again.
+same call, or a title, milestone or `--status` that differs from the one the
+issue has, and the repository's rule applies again.
 
 One exception covers Status. GitHub's built-in "Auto-close issue" workflow, on
 by default for a new board, closes the issue when its Status reaches the
@@ -306,10 +312,11 @@ repeat that to the user, because the task is real and its fields are not what
 was asked for. `gh_tasks_update.sh` reports the same way when it stops part way.
 
 Not implemented, and worth saying plainly rather than working around: closing a
-task through its issue status, reopening a closed task, clearing a parent,
-multi-select fields, changing a body, moving a task to the bottom of the order,
-adding an existing issue to the board, creating a field, and removing, renaming
-or recolouring an option.
+task through its issue status, setting that status while creating a task,
+clearing it, reopening a closed task, clearing a parent, multi-select fields,
+changing a body, moving a task to the bottom of the order, adding an existing
+issue to the board, creating a field, and removing, renaming or recolouring an
+option.
 
 ## Answering "where are we"
 
@@ -318,7 +325,9 @@ motivating complaint was losing track during a long stretch of similar work, so
 orient the user:
 
 - how many items are open, and how many are in progress, which is an issue
-  status in the `started` category
+  status in the `started` category. Count a task whose `issueStatus` is `null`
+  by its board's Status instead, and say how many were counted that way. When a
+  warning says the statuses were not read, that is every task
 - what is blocked, and on what — the board may carry a field for it, or the
   reason may be in an item's comments
 - the next few items in board order, by title, not by number alone

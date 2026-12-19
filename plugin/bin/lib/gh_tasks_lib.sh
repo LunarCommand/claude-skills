@@ -838,11 +838,12 @@ GH_TASKS_STATUS_QUERY='query($owner: String!, $name: String!, $num: Int!) {
       totalCount
       nodes { id name category { state } }
     }
-    issue(number: $num) { status { id name } viewerCanSetStatus }
+    issue(number: $num) { state status { id name } viewerCanSetStatus }
   }
 }'
 GH_TASKS_STATUS_JQ='
   (.data.repository) as $r |
+  "ISSUESTATE\t\($r.issue.state // "")",
   "CURRENTID\t\($r.issue.status.id // "")",
   "CURRENT\t\($r.issue.status.name // "" | gsub("[\r\n]"; "\ufffd"))",
   "CANSET\t\($r.issue.viewerCanSetStatus // false)",
@@ -874,10 +875,14 @@ gh_tasks_status_pick() {
       echo "Error: $repo has more issue statuses than were read, and none of those" >&2
       echo "  read is named exactly '$want'. Name it exactly." >&2 ;;
     (*)
+      if ! printf '%s\n' "$lines" | awk -F'\t' '$1 == "STATUS" { found = 1 } END { exit !found }'; then
+        echo "Error: GitHub returned no issue statuses for $repo, so there is none to set." >&2
+        return 1
+      fi
       echo "Error: $repo has no issue status named '$want'. Its statuses:" >&2
       printf '%s\n' "$lines" | awk -F'\t' '$1 == "STATUS" {
         t = $4; for (i = 5; i <= NF; i++) t = t "\t" $i
-        print "    " t ($3 == "OPEN" ? "" : " (closes the issue)") }' >&2 ;;
+        print "    " t ($3 == "CLOSED" ? " (closes the issue)" : "") }' >&2 ;;
   esac
   return 1
 }

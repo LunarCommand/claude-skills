@@ -1793,8 +1793,9 @@ sp_got="$(
   pick "$L" "In progress"; pick "$L" "IN PROGRESS"; pick "$L" "done"; pick "$L" "Nope"
   L=$'STATUSESTOTAL\t150\nSTATUS\tS9\tOPEN\tTodo'
   pick "$L" "todo"; pick "$L" "Todo"
+  pick $'STATUSESTOTAL\t0' "Todo"
 )"
-sp_want=$'0 S1|OPEN|In progress\n1 \n0 S3|CLOSED|Done\n1 \n1 \n0 S9|OPEN|Todo'
+sp_want=$'0 S1|OPEN|In progress\n1 \n0 S3|CLOSED|Done\n1 \n1 \n0 S9|OPEN|Todo\n1 '
 if [[ "$sp_got" == "$sp_want" ]]; then
   pass "status pick  exact before case-folded; a tie, an unread list and no match refuse"
 else
@@ -1804,9 +1805,11 @@ fi
 
 # gh_tasks_update.sh --status, against a stub gh that answers each call from a
 # fixture through the script's own --jq. `calls` records each call as Q for a
-# query or M for a mutation, so a refusal that still wrote shows up even when
-# the exit code would not, and `sent` records the status ID the mutation
-# carried.
+# query, S for the status, F for a board field, N for a note and M for any other
+# mutation, so a refusal that still wrote, or a write out of order, shows up even
+# when the exit code would not. `sent` records the status ID the mutation
+# carried. The refusals pass --title too: a refusal moved after the first write
+# sends it.
 if ! command -v jq >/dev/null 2>&1; then
   warn "status set   skipped: jq is not installed, and the stub gh needs it to apply the script's --jq"
 else
@@ -1838,6 +1841,9 @@ done
 n=$(( $(cat "$d/count" 2>/dev/null || echo 0) + 1 ))
 echo "$n" > "$d/count"
 case "$query" in
+  (mutation*setIssueStatus*) printf '%s' S >> "$d/calls" ;;
+  (mutation*updateProjectV2ItemFieldValue*) printf '%s' F >> "$d/calls" ;;
+  (mutation*addComment*) printf '%s' N >> "$d/calls" ;;
   (mutation*) printf '%s' M >> "$d/calls" ;;
   (*) printf '%s' Q >> "$d/calls" ;;
 esac
@@ -1856,7 +1862,11 @@ os.chmod(os.path.join(stub, "gh"), 0o755)
 def resolve(state="OPEN", vis="PRIVATE"):
     return {"data": {
         "repositoryOwner": {"projectV2": {"id": "P1", "number": 5, "title": "Board", "url": "u",
-                                          "public": False, "fields": {"totalCount": 0, "nodes": []}}},
+                                          "public": False,
+                                          "fields": {"totalCount": 1, "nodes": [
+                                              {"id": "F1", "name": "Status", "dataType": "SINGLE_SELECT",
+                                               "options": [{"id": "O1", "name": "Todo"},
+                                                           {"id": "O2", "name": "Done"}]}]}}},
         "repository": {"id": "R1", "nameWithOwner": "o/r", "visibility": vis, "hasIssuesEnabled": True,
                        "labels": {"totalCount": 0, "nodes": []},
                        "issue": {"id": "I1", "number": 7, "title": "t", "state": state, "url": "u",
@@ -1864,54 +1874,84 @@ def resolve(state="OPEN", vis="PRIVATE"):
                                  "projectItems": {"totalCount": 1,
                                                   "nodes": [{"id": "IT1", "project": {"id": "P1", "number": 5}}]}}}}}
 
-def statuses(current="S2", canset=True):
+def statuses(current="S2", canset=True, state="OPEN", listed=True):
     nodes = [("S1", "Todo", "OPEN"), ("S2", "Backlog", "OPEN"), ("S4", "In progress", "OPEN"),
-             ("S5", "Done", "CLOSED")]
+             ("S5", "Done", "CLOSED"), ("S6", "Odd", None)]
     cur = next(({"id": i, "name": n} for i, n, _ in nodes if i == current), None)
     return {"data": {"repository": {
         "planningStatuses": {"totalCount": len(nodes),
-                             "nodes": [{"id": i, "name": n, "category": {"state": s}} for i, n, s in nodes]},
-        "issue": {"status": cur, "viewerCanSetStatus": canset}}}}
+                             "nodes": [{"id": i, "name": n, "category": s and {"state": s}}
+                                       for i, n, s in nodes]} if listed else None,
+        "issue": {"state": state, "status": cur, "viewerCanSetStatus": canset}}}}
 
-def stored(name):
-    return {"data": {"setIssueStatus": {"issue": {"status": None if name is None else {"name": name}}}}}
+def stored(sid, name):
+    return {"data": {"setIssueStatus": {"issue": {"status": sid and {"id": sid, "name": name}}}}}
 
+def state(value):
+    return {"data": {"repository": {"issue": {"state": value}}}}
+
+AUTOCLOSE = {"data": {"repositoryOwner": {"projectV2": {"workflows": {"nodes": [
+    {"name": "Auto-close issue", "enabled": True}]}}}}}
+FIELD = {"data": {"updateProjectV2ItemFieldValue": {"projectV2Item": {"id": "IT1"}}}}
 COMMENT = {"data": {"addComment": {"commentEdge": {"node": {"url": "https://c"}}}}}
 RUN = ["plugin/bin/gh_tasks_update.sh", "7", "--repo", "o/r", "--owner", "acme", "--number", "5"]
 SET = RUN + ["--status", "in progress"]
-OK = {"call.1.json": resolve(), "call.2.json": statuses(), "call.3.json": stored("In progress")}
+ALSO = ["--title", "New"]
+OK = {"call.1.json": resolve(), "call.2.json": statuses(), "call.3.json": stored("S4", "In progress")}
+# The same run with a board Status that makes the board close the issue.
+BOARD = ["--field", "Status=Done"]
+SHUT = {"call.1.json": resolve(), "call.2.json": AUTOCLOSE, "call.3.json": statuses(),
+        "call.4.json": stored("S4", "In progress"), "call.5.json": FIELD, "call.6.json": state("CLOSED")}
 MOVED = [{"issueStatus": {"from": "Backlog", "to": "In progress"}}]
+BOARDED = [{"field": "Status", "value": "Done"}]
 
 # (name, args, files, exit, calls, sent, applied or planned, a warning, a line of stderr)
 CASES = [
-    ("set", SET, OK, 0, "QQM", "S4", MOVED, None, None),
-    ("exact", RUN + ["--status", "In progress"], OK, 0, "QQM", "S4", MOVED, None, None),
-    ("stored-name", SET, dict(OK, **{"call.3.json": stored("In Progress")}), 0, "QQM", "S4",
+    ("set", SET, OK, 0, "QQS", "S4", MOVED, None, None),
+    ("exact", RUN + ["--status", "In progress"], OK, 0, "QQS", "S4", MOVED, None, None),
+    ("stored-name", SET, dict(OK, **{"call.3.json": stored("S4", "In Progress")}), 0, "QQS", "S4",
      [{"issueStatus": {"from": "Backlog", "to": "In Progress"}}], None, None),
-    ("from-none", SET, dict(OK, **{"call.2.json": statuses(current=None)}), 0, "QQM", "S4",
+    ("other-stored", SET + ["--note", "why"], dict(OK, **{"call.3.json": stored("S2", "Backlog")}), 1, "QQS",
+     "S4", None, None, "answered that #7 has 'Backlog'"),
+    ("from-none", SET, dict(OK, **{"call.2.json": statuses(current=None)}), 0, "QQS", "S4",
      [{"issueStatus": {"from": None, "to": "In progress"}}], None, None),
     ("dry-run", SET + ["--dry-run"], OK, 0, "QQ", "", MOVED, None, None),
     ("same", RUN + ["--status", "backlog"], OK, 0, "QQ", "", [], "already has the status", None),
-    ("with-note", SET + ["--note", "why"], dict(OK, **{"call.4.json": COMMENT}), 0, "QQMM", "S4",
+    ("same-public", RUN + ["--status", "backlog"], dict(OK, **{"call.1.json": resolve(vis="PUBLIC")}), 0, "QQ",
+     "", [], "already has the status", None),
+    ("with-note", SET + ["--note", "why"], dict(OK, **{"call.4.json": COMMENT}), 0, "QQSN", "S4",
      MOVED + [{"comment": "https://c"}], None, None),
-    ("no-status", RUN + ["--note", "why"], {"call.1.json": resolve(), "call.2.json": COMMENT}, 0, "QM", "",
+    ("no-status", RUN + ["--note", "why"], {"call.1.json": resolve(), "call.2.json": COMMENT}, 0, "QN", "",
      [{"comment": "https://c"}], None, None),
-    ("closing", RUN + ["--status", "done"], OK, 1, "QQ", "", None, None, "closes the issue"),
-    ("closed-issue", SET, {"call.1.json": resolve(state="CLOSED")}, 1, "Q", "", None, None, "is closed"),
-    ("cannot-set", SET, dict(OK, **{"call.2.json": statuses(canset=False)}), 1, "QQ", "", None, None,
+    ("board-closes", SET + BOARD, SHUT, 0, "QQQSFQ", "S4", MOVED + BOARDED, "closing may have replaced it", None),
+    ("same-board-closes", RUN + ["--status", "backlog"] + BOARD,
+     dict(SHUT, **{"call.4.json": FIELD, "call.5.json": state("CLOSED")}), 0, "QQQFQ", "", BOARDED,
+     "closing may have replaced it", None),
+    ("field-fails", SET + BOARD, dict(SHUT, **{"call.5.fail": ""}), 1, "QQQSF", "S4", None, None,
+     "The board's Status field may have been set"),
+    ("note-fails", SET + BOARD + ["--note", "why"], dict(SHUT, **{"call.6.fail": ""}), 1, "QQQSFN", "S4", None,
+     None, "The board's Status field was set"),
+    ("closing", RUN + ALSO + ["--status", "done"], OK, 1, "QQ", "", None, None, "the --reason that fits"),
+    ("no-category", RUN + ALSO + ["--status", "odd"], OK, 1, "QQ", "", None, None, "did not say whether"),
+    ("closed-issue", SET + ALSO, {"call.1.json": resolve(state="CLOSED")}, 1, "Q", "", None, None, "is closed"),
+    ("closed-since", SET + ALSO, dict(OK, **{"call.2.json": statuses(state="CLOSED")}), 1, "QQ", "", None, None,
+     "is closed"),
+    ("cannot-set", SET + ALSO, dict(OK, **{"call.2.json": statuses(canset=False)}), 1, "QQ", "", None, None,
      "cannot set"),
-    ("no-match", RUN + ["--status", "Nope"], OK, 1, "QQ", "", None, None, "Done (closes the issue)"),
+    ("no-match", RUN + ALSO + ["--status", "Nope"], OK, 1, "QQ", "", None, None, "Done (closes the issue)"),
+    ("none-listed", SET + ALSO, dict(OK, **{"call.2.json": statuses(listed=False)}), 1, "QQ", "", None, None,
+     "returned no issue statuses"),
     ("empty-name", RUN + ["--status", " "], OK, 1, "", "", None, None, "needs a name"),
     ("public", SET, dict(OK, **{"call.1.json": resolve(vis="PUBLIC")}), 78, "QQ", "", None, None,
      "--public-ok"),
-    ("public-ok", SET + ["--public-ok"], dict(OK, **{"call.1.json": resolve(vis="PUBLIC")}), 0, "QQM", "S4",
+    ("public-ok", SET + ["--public-ok"], dict(OK, **{"call.1.json": resolve(vis="PUBLIC")}), 0, "QQS", "S4",
      MOVED, None, None),
     ("lookup-fails", SET, {"call.1.json": resolve(), "call.2.fail": ""}, 1, "QQ", "", None, None,
-     "preview feature"),
+     "A retry may work"),
     ("lookup-scope", SET, {"call.1.json": resolve(), "call.2.scope": ""}, 77, "QQ", "", None, None, None),
-    ("send-fails", SET, dict(OK, **{"call.3.fail": ""}), 1, "QQM", "S4", None, None,
+    ("send-fails", SET, dict(OK, **{"call.3.fail": ""}), 1, "QQS", "S4", None, None,
      "may or may not have landed"),
-    ("empty-answer", SET, dict(OK, **{"call.3.json": stored(None)}), 1, "QQM", "S4", None, None,
+    ("empty-answer", SET, dict(OK, **{"call.3.json": stored(None, None)}), 1, "QQS", "S4", None, None,
      "returned none"),
 ]
 
