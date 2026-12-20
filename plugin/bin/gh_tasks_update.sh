@@ -417,10 +417,6 @@ if [[ "$HAVE_STATUS" -eq 1 ]]; then
     echo "  reopening is not implemented. Nothing was written." >&2
     exit 1
   fi
-  if [[ "$(gh_tasks_resolved "$ST_LINES" CANSET)" != true ]]; then
-    echo "Error: GitHub says this account cannot set #$ISSUE's status. Nothing was written." >&2
-    exit 1
-  fi
   PICKED="$(gh_tasks_status_pick "$ST_LINES" "$STATUS_WANT" "$REPO")" || exit 1
   IFS=$'\t' read -r ST_ID ST_STATE ST_NAME <<<"$PICKED"
   if [[ "$ST_STATE" == CLOSED ]]; then
@@ -438,6 +434,9 @@ if [[ "$HAVE_STATUS" -eq 1 ]]; then
   if [[ "$(gh_tasks_resolved "$ST_LINES" CURRENTID)" == "$ST_ID" ]]; then
     ST_SKIP=1
     add_warning "issue #$ISSUE already has the status '$ST_NAME'; nothing was sent for it"
+  elif [[ "$(gh_tasks_resolved "$ST_LINES" CANSET)" != true ]]; then
+    echo "Error: GitHub says this account cannot set #$ISSUE's status. Nothing was written." >&2
+    exit 1
   fi
 fi
 

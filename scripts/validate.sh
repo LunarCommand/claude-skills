@@ -1938,6 +1938,10 @@ CASES = [
      "is closed"),
     ("cannot-set", SET + ALSO, dict(OK, **{"call.2.json": statuses(canset=False)}), 1, "QQ", "", None, None,
      "cannot set"),
+    # Fails if viewerCanSetStatus is checked ahead of the already-set skip.
+    ("cannot-set-same", RUN + ["--status", "backlog", "--note", "why"],
+     {"call.1.json": resolve(), "call.2.json": statuses(canset=False), "call.3.json": COMMENT}, 0, "QQN", "",
+     [{"comment": "https://c"}], "already has the status", None),
     ("no-match", RUN + ALSO + ["--status", "Nope"], OK, 1, "QQ", "", None, None, "Done (closes the issue)"),
     ("none-listed", SET + ALSO, dict(OK, **{"call.2.json": statuses(listed=False)}), 1, "QQ", "", None, None,
      "returned no issue statuses"),
