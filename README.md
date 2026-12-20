@@ -271,7 +271,7 @@ and has no history.
 gh_tasks_board.sh --state open
 gh_tasks_show.sh 22
 gh_tasks_add.sh --title "..." --field "Status=Todo"
-gh_tasks_update.sh 22 --field "Status=In Progress" --note "..."
+gh_tasks_update.sh 22 --status "In progress" --note "..."
 gh_tasks_update.sh 22 --title "..." --milestone "v2.0" --note "why it moved"
 gh_tasks_close.sh 22 --reason completed --note "..."
 gh_tasks_move.sh 22 --top
@@ -291,6 +291,13 @@ itself is public, or when it sets Status on an open issue and the board's
 Auto-close workflow is on, or the script cannot tell whether it is, since that
 workflow closes the issue. All five writers take `--dry-run`, which resolves every
 name and value and prints what it would send without sending it.
+
+A task's status is its issue's own status, which GitHub keeps apart from any
+board's Status field, and both readers report it. `--status` sets it to one that
+keeps the issue open; the board's Status stays a field like any other. GitHub
+marks issue statuses as a preview, so when either reader fails while asking for
+them it reads again without them, with a warning. A `--status` run that cannot
+read them stops instead, with nothing written.
 
 Closing posts its note before it closes, so the reason is in the task's history
 and not only in its state. There is no reopen, by design: an undo would make a
