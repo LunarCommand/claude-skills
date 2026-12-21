@@ -1197,7 +1197,7 @@ ap_got="$(
   gh_tasks_api() { return 1; }
   gh_tasks_board_autocloses o 1; echo
   gh_tasks_board_workflow o 1 "item closed"; echo
-  # A read that works ends in the pick's own newline.
+  # A read that works ends in a newline printed by the pick.
   gh_tasks_api() { printf 'WORKFLOW\ttrue\tAuto-close issue\nWORKFLOW\tfalse\tItem closed\n'; }
   gh_tasks_board_autocloses o 1
   gh_tasks_board_workflow o 1 "item closed"
