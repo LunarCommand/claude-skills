@@ -92,7 +92,18 @@ This project follows [Keep a Changelog](https://keepachangelog.com/) loosely and
   seconds. The skill dry-runs a Status change to what may be the done value
   first and treats one that can close as a close: propose it, wait, and close
   with the note first.
-  `gh_tasks_add.sh` setting Status on a new task is not covered yet (#88).
+- **Adding a task judges its fields by the board.** `gh_tasks_add.sh` asked for
+  `--public-ok` only for a public repository, so the fields it set on a private
+  repository's task on a public board became world-readable unasked. Fields on
+  a public board now need it too. Setting Status on a board whose Auto-close
+  workflow is on, or might be, warns that the new task can be closed, waits a
+  few seconds, and reports the task's `state`. (#88)
+- **Closing a task on a public board asks for `--public-ok`.** GitHub's "Item
+  closed" workflow, on by default, sets an item's Status when its issue closes,
+  so a close on a public board changed a world-readable field with no
+  `--public-ok`. When the issue is on a public board and that workflow is on,
+  or the script cannot tell, the close now needs it, and a line ahead of the
+  refusal says why. (#88)
 - **A misspelled field value no longer leaves an update half done.**
   `gh_tasks_update.sh` checked each field's value just before writing it, so a
   bad value after a good one stopped with the first already written and nothing

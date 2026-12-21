@@ -25,7 +25,7 @@ Options:
   --owner login          board owner, skipping discovery
   --number N             board number, skipping discovery
   --dry-run              resolve and print what would be sent, writing nothing
-  --public-ok            permit creating in a PUBLIC repository
+  --public-ok            permit writing to a PUBLIC repository or board
   -h, --help             this text
 
 Every field name, field value and label is resolved against the board and the
@@ -37,6 +37,13 @@ exists off the board. Its board fields are set afterwards, and a failure there
 reports the task that was already created.
 
 New tasks land at the end of the board's order.
+
+The issue is as public as its repository, and the fields set on it are as
+public as the board, so either one being PUBLIC needs --public-ok.
+
+Setting Status on a board whose Auto-close workflow is on can close the new
+task as soon as it is set. That is warned about, and the script then waits up
+to five seconds and reports the task's state.
 USAGE
 }
 
@@ -161,9 +168,8 @@ ISSUES_ON="$(gh_tasks_resolved "$RESOLVED" REPOISSUES)"
 B_TITLE="$(gh_tasks_resolved "$RESOLVED" BOARDTITLE)"
 B_URL="$(gh_tasks_resolved "$RESOLVED" BOARDURL)"
 FIELDS_TOTAL="$(gh_tasks_resolved "$RESOLVED" FIELDSTOTAL)"
+B_PUBLIC="$(gh_tasks_resolved "$RESOLVED" BOARDPUBLIC)"
 FIELD_PAGE="$(gh_tasks_field_page)" || exit $?
-
-gh_tasks_visibility_guard "$DECLARED" "$VIS" "$REPO" "$PUBLIC_OK"
 
 if [[ "$ISSUES_ON" != "true" ]]; then
   echo "Error: $REPO has issues disabled, so a task cannot be created there." >&2
@@ -183,6 +189,7 @@ add_warning() {
 # Everything is resolved before anything is created. A field name the board does
 # not have, or a label the repository does not carry, then refuses while there
 # is still no issue to delete.
+STATUS_SET=0
 P_FID=()
 P_KIND=()
 P_NAME=()
@@ -196,12 +203,35 @@ for spec in ${SETS[@]+"${SETS[@]}"}; do
   gh_tasks_field_writable "$CANON" "$KIND"
   gh_tasks_field_value "$RESOLVED" "$FID" "$KIND" "$CANON" "$VALUE" \
     "$REPO" "$LOGIN" "$NUMBER" "$SOURCE"
+  # GitHub will not rename a board's built-in Status field, and no other field
+  # may take the name in any case, so the name finds the field Auto-close watches.
+  [[ "$(printf '%s' "$CANON" | tr '[:upper:]' '[:lower:]')" == status ]] && STATUS_SET=1
   P_FID+=("$FID")
   P_KIND+=("$KIND")
   P_NAME+=("$CANON")
   P_VID+=("$GH_TASKS_VALUE_ID")
   P_SHOWN+=("$GH_TASKS_VALUE_SHOWN")
 done
+
+AUTOCLOSE=false
+[[ "$STATUS_SET" -eq 1 ]] && AUTOCLOSE="$(gh_tasks_board_autocloses "$LOGIN" "$NUMBER")"
+case "$AUTOCLOSE" in
+  (true)       add_warning "board $NUMBER closes an issue when its Status reaches the done value (GitHub's Auto-close workflow), so setting Status can close the new task" ;;
+  (unknown)    add_warning "board $NUMBER's workflow list does not show whether its Auto-close workflow is on, so setting Status may close the new task" ;;
+  (unreadable) add_warning "could not read board $NUMBER's workflows, so whether setting Status can close the new task is unknown; a retry may settle it" ;;
+esac
+# Said ahead of a refusal as well as in the warnings, so a dry run that refuses
+# still says the new task can be closed.
+CLOSE_LINE=""
+case "$AUTOCLOSE" in
+  (true)       CLOSE_LINE="Setting Status can close the new task: board $NUMBER's Auto-close workflow is on, and closes an issue when Status reaches the done value." ;;
+  (unknown)    CLOSE_LINE="Setting Status can close the new task: board $NUMBER's workflow list does not show whether Auto-close is on, and when it is, it closes an issue when Status reaches the done value." ;;
+  (unreadable) CLOSE_LINE="Setting Status can close the new task: board $NUMBER's workflows could not be read, so whether Auto-close is on is unknown; a retry may settle it." ;;
+esac
+FIELD_WRITE=0
+[[ ${#P_FID[@]} -gt 0 ]] && FIELD_WRITE=1
+gh_tasks_write_guard "$DECLARED" "$VIS" "$REPO" "$B_PUBLIC" 1 "$FIELD_WRITE" "$PUBLIC_OK" \
+  "board $NUMBER under $LOGIN" "$CLOSE_LINE"
 
 L_ARGS=()
 L_NAMES=""
@@ -256,6 +286,7 @@ emit() {
   printf '  "issue": %s,\n' "${1:-null}"
   printf '  "url": %s,\n' "${2:-null}"
   printf '  "title": %s,\n' "$(gh_tasks_json_string "$TITLE")"
+  printf '  "state": %s,\n' "${4:-null}"
   printf '  "onBoard": %s,\n' "${3:-null}"
   printf '  "parent": %s,\n' "${PARENT:-null}"
   printf '  "labels": [%s],\n' "$L_NAMES"
@@ -287,9 +318,9 @@ CREATED="$(gh_tasks_api \
     }
   }' \
   --jq '(.data.createIssue.issue) as $i |
-        "NUM\t\($i.number)",
+        "NUM\t\($i.number // "")",
         "URL\t\($i.url | tojson)",
-        "IID\t\($i.id)"')" || CREATE_STATUS=$?
+        "IID\t\($i.id // "")"')" || CREATE_STATUS=$?
 [[ "$CREATE_STATUS" -eq 0 ]] || exit "$CREATE_STATUS"
 
 NEW_NUM="$(gh_tasks_resolved "$CREATED" NUM)"
@@ -377,4 +408,15 @@ if [[ -n "$ITEM_ID" && "${#P_FID[@]}" -gt 0 ]]; then
   done
 fi
 
-emit "$NEW_NUM" "${NEW_URL:-null}" "$([[ -n "$ITEM_ID" ]] && echo true || echo false)"
+NEW_STATE=OPEN
+if [[ "$STATUS_SET" -eq 1 && "$AUTOCLOSE" != false ]]; then
+  NOW="$(gh_tasks_await_close "$REPO" "$NEW_NUM")"
+  if [[ "$NOW" == CLOSED ]]; then
+    NEW_STATE=CLOSED
+    add_warning "#$NEW_NUM is now CLOSED, most likely by board $NUMBER's Auto-close workflow answering its Status; no note says why"
+  elif [[ -z "$NOW" ]]; then
+    add_warning "could not read #$NEW_NUM's state after its fields were set, so whether the board closed it is unknown"
+  fi
+fi
+
+emit "$NEW_NUM" "${NEW_URL:-null}" "$([[ -n "$ITEM_ID" ]] && echo true || echo false)" "\"$NEW_STATE\""

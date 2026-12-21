@@ -965,11 +965,11 @@ gh_tasks_write_guard() {
   fi
 }
 
-# Prints true when board $2 under $1 has GitHub's built-in "Auto-close issue"
-# workflow on, which closes an issue when its Status reaches the done value the
-# board names, and unreadable when the workflows could not be read at all. The
-# API says whether the workflow is on but not which value triggers it.
-gh_tasks_board_autocloses() {
+# Prints true when board $2 under $1 has the built-in workflow named $3 on,
+# false only when it is listed and off, unknown otherwise, and unreadable when
+# the workflows could not be read at all. The API says whether a workflow is on
+# but not which value it watches or sets.
+gh_tasks_board_workflow() {
   local out="" status=0
   out="$(gh_tasks_api -f login="$1" -F num="$2" \
     -f query='query($login: String!, $num: Int!) {
@@ -981,20 +981,42 @@ gh_tasks_board_autocloses() {
     }' --jq '(.data.repositoryOwner.projectV2.workflows.nodes // [])[]
       | "WORKFLOW\t\(.enabled)\t\(.name | gsub("[\r\n]"; "\ufffd"))"' 2>/dev/null)" || status=$?
   if [[ "$status" -ne 0 ]]; then printf 'unreadable'; return 0; fi
-  gh_tasks_autoclose_pick "$out"
+  gh_tasks_workflow_pick "$out" "$3"
 }
 
-# Decides from the WORKFLOW lines in $1: true when an Auto-close workflow is
-# listed and on, false only when one is listed and off, and unknown otherwise.
-# A missing entry can be a failed read, a list cut short, or a token shown no
-# workflows, so it never counts as off.
-gh_tasks_autoclose_pick() {
-  printf '%s\n' "$1" | awk -F'\t' '
+# "Auto-close issue" closes an issue when its Status reaches the done value the
+# board names.
+gh_tasks_board_autocloses() {
+  gh_tasks_board_workflow "$1" "$2" "auto-close issue"
+}
+
+# Decides from the WORKFLOW lines in $1 whether the workflow named $2 is on,
+# matching the name case-insensitively. A missing entry can be a failed read, a
+# list cut short, or a token shown no workflows, so it never counts as off.
+gh_tasks_workflow_pick() {
+  printf '%s\n' "$1" | awk -F'\t' -v want="$2" '
     $1 == "WORKFLOW" {
       name = $3; for (i = 4; i <= NF; i++) name = name "\t" $i
-      if (tolower(name) == "auto-close issue") { seen = 1; if ($2 == "true") on = 1 }
+      if (tolower(name) == tolower(want)) { seen = 1; if ($2 == "true") on = 1 }
     }
     END { print (on ? "true" : (seen ? "false" : "unknown")) }'
+}
+
+# Prints CLOSED once issue $2 in repository $1 reads as closed, checking up to
+# five times a second apart, or else what the last check read: OPEN, or nothing
+# when it failed. A board workflow closes an issue about a second after the
+# write that triggers it, and nothing in that write's answer says so.
+gh_tasks_await_close() {
+  local now="" _
+  for _ in 1 2 3 4 5; do
+    sleep 1
+    now="$(gh_tasks_api -f owner="${1%%/*}" -f name="${1#*/}" -F num="$2" \
+      -f query='query($owner: String!, $name: String!, $num: Int!) {
+        repository(owner: $owner, name: $name) { issue(number: $num) { state } }
+      }' --jq '.data.repository.issue.state // ""' 2>/dev/null)" || now=""
+    [[ "$now" == CLOSED ]] && break
+  done
+  printf '%s' "$now"
 }
 
 # Prints 1 when a write counts as writing to the issue: $1 is 1 for a write

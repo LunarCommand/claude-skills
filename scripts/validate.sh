@@ -1179,27 +1179,70 @@ else
 fi
 
 # Reading the workflows must fail closed. An empty list, a list without the
-# Auto-close entry, and a failed read all leave whether it is on unknown, which
-# the guard treats as on; only an entry that is listed and off reads as false.
+# named entry, and a failed read all leave whether it is on unknown, which the
+# guards treat as on; only an entry that is listed and off reads as false.
 ap_got="$(
   # shellcheck source=../plugin/bin/lib/gh_tasks_lib.sh
   . plugin/bin/lib/gh_tasks_lib.sh
   W=$'WORKFLOW\ttrue\tItem closed'
-  gh_tasks_autoclose_pick ""
-  gh_tasks_autoclose_pick "$W"
-  gh_tasks_autoclose_pick "$W"$'\nWORKFLOW\tfalse\tAuto-close issue'
-  gh_tasks_autoclose_pick "$W"$'\nWORKFLOW\ttrue\tAuto-close issue'
-  gh_tasks_autoclose_pick $'WORKFLOW\ttrue\tAuto-close issue (copy)'
+  gh_tasks_workflow_pick "" "auto-close issue"
+  gh_tasks_workflow_pick "$W" "auto-close issue"
+  gh_tasks_workflow_pick "$W"$'\nWORKFLOW\tfalse\tAuto-close issue' "auto-close issue"
+  gh_tasks_workflow_pick "$W"$'\nWORKFLOW\ttrue\tAuto-close issue' "auto-close issue"
+  gh_tasks_workflow_pick $'WORKFLOW\ttrue\tAuto-close issue (copy)' "auto-close issue"
+  # The name asked for picks the entry, so one list answers both questions.
+  gh_tasks_workflow_pick "$W"$'\nWORKFLOW\tfalse\tAuto-close issue' "item closed"
+  gh_tasks_workflow_pick $'WORKFLOW\tfalse\tItem closed\nWORKFLOW\ttrue\tAuto-close issue' "item closed"
   # A read that fails is its own answer, so the message can say a retry may help.
   gh_tasks_api() { return 1; }
   gh_tasks_board_autocloses o 1; echo
-  gh_tasks_api() { printf 'WORKFLOW\ttrue\tAuto-close issue\n'; }
-  gh_tasks_board_autocloses o 1; echo
+  gh_tasks_board_workflow o 1 "item closed"; echo
+  # A read that works ends in the pick's own newline.
+  gh_tasks_api() { printf 'WORKFLOW\ttrue\tAuto-close issue\nWORKFLOW\tfalse\tItem closed\n'; }
+  gh_tasks_board_autocloses o 1
+  gh_tasks_board_workflow o 1 "item closed"
 )"
-if [[ "$(printf '%s' "$ap_got" | tr '\n' ' ')" == "unknown unknown false true unknown unreadable true" ]]; then
-  pass "workflows    only a listed, switched-off Auto-close reads as off"
+ap_want="unknown unknown false true unknown true false unreadable unreadable true false"
+if [[ "$(printf '%s' "$ap_got" | tr '\n' ' ')" == "$ap_want" ]]; then
+  pass "workflows    only a listed, switched-off workflow reads as off, matched by its name"
 else
-  fail "workflows    gh_tasks_autoclose_pick decided wrongly: '$(printf '%s' "$ap_got" | tr '\n' ' ')' (want 'unknown unknown false true unknown unreadable true')"
+  fail "workflows    gh_tasks_workflow_pick decided wrongly: '$(printf '%s' "$ap_got" | tr '\n' ' ')' (want '$ap_want')"
+fi
+
+# gh_tasks_await_close stops at the first CLOSED, and otherwise reports what the
+# last of its five reads saw, so a failed last read reads as unknown even after
+# an OPEN. sleep is stubbed so the cases cost nothing; `n` counts the reads.
+aw_got="$(
+  # shellcheck source=../plugin/bin/lib/gh_tasks_lib.sh
+  . plugin/bin/lib/gh_tasks_lib.sh
+  sleep() { :; }
+  aw() {
+    local f
+    f="$(mktemp "${TMPDIR:-/tmp}/validate-await.XXXXXX")"
+    AW_FILE="$f" AW_PLAN="$1"
+    gh_tasks_api() {
+      local n
+      n=$(( $(wc -l < "$AW_FILE") + 1 ))
+      echo x >> "$AW_FILE"
+      case "$(printf '%s' "$AW_PLAN" | cut -c"$n")" in
+        (c) printf 'CLOSED' ;;
+        (o) printf 'OPEN' ;;
+        (*) return 1 ;;
+      esac
+    }
+    printf '%s:%s ' "$(gh_tasks_await_close o/r 7)" "$(wc -l < "$f" | tr -d ' ')"
+    rm -f "$f"
+  }
+  aw oc      # closes on the second read
+  aw ooooo   # stays open
+  aw fffff   # every read fails
+  aw oooof   # the last read fails
+  aw c       # closes at once
+)"
+if [[ "$aw_got" == "CLOSED:2 OPEN:5 :5 :5 CLOSED:1 " ]]; then
+  pass "await close  stops at the first CLOSED, else reports the last of five reads"
+else
+  fail "await close  gh_tasks_await_close answered wrongly: '$aw_got' (want 'CLOSED:2 OPEN:5 :5 :5 CLOSED:1 ')"
 fi
 
 # A name holding a backslash must match itself. awk reads escapes in a -v value,
@@ -1860,20 +1903,21 @@ with open(os.path.join(stub, "gh"), "w") as fh:
     fh.write(GH)
 os.chmod(os.path.join(stub, "gh"), 0o755)
 
-def resolve(state="OPEN", vis="PRIVATE"):
+def resolve(state="OPEN", vis="PRIVATE", public=False, on_board=True):
+    items = [{"id": "IT1", "project": {"id": "P1", "number": 5}}] if on_board else []
     return {"data": {
         "repositoryOwner": {"projectV2": {"id": "P1", "number": 5, "title": "Board", "url": "u",
-                                          "public": False,
-                                          "fields": {"totalCount": 1, "nodes": [
+                                          "public": public,
+                                          "fields": {"totalCount": 2, "nodes": [
                                               {"id": "F1", "name": "Status", "dataType": "SINGLE_SELECT",
                                                "options": [{"id": "O1", "name": "Todo"},
-                                                           {"id": "O2", "name": "Done"}]}]}}},
+                                                           {"id": "O2", "name": "Done"}]},
+                                              {"id": "F2", "name": "Area", "dataType": "TEXT"}]}}},
         "repository": {"id": "R1", "nameWithOwner": "o/r", "visibility": vis, "hasIssuesEnabled": True,
                        "labels": {"totalCount": 0, "nodes": []},
                        "issue": {"id": "I1", "number": 7, "title": "t", "state": state, "url": "u",
                                  "parent": None,
-                                 "projectItems": {"totalCount": 1,
-                                                  "nodes": [{"id": "IT1", "project": {"id": "P1", "number": 5}}]}}}}}
+                                 "projectItems": {"totalCount": len(items), "nodes": items}}}}}
 
 def statuses(current="S2", canset=True, state="OPEN", listed=True):
     nodes = [("S1", "Todo", "OPEN", None), ("S2", "Backlog", "OPEN", None), ("S4", "In progress", "OPEN", None),
@@ -1914,6 +1958,23 @@ SHUT_NP = {"call.1.json": resolve(), "call.2.json": named("Backlog"), "call.3.js
            "call.4.json": closed("NOT_PLANNED"), "call.5.json": named("Not planned")}
 CLOSED_NP = [{"comment": "https://c"}, {"closed": "NOT_PLANNED"}]
 BOARDED = [{"field": "Status", "value": "Done"}]
+
+# gh_tasks_add.sh and gh_tasks_close.sh judge board fields by the board. An add
+# sets fields on the new task, and a close sets Status through the board's Item
+# closed workflow, so either one on a public board needs --public-ok.
+def workflows(autoclose=True, itemclosed=True):
+    return {"data": {"repositoryOwner": {"projectV2": {"workflows": {"nodes": [
+        {"name": "Auto-close issue", "enabled": autoclose}, {"name": "Item closed", "enabled": itemclosed}]}}}}}
+ADD = ["plugin/bin/gh_tasks_add.sh", "--title", "New", "--repo", "o/r", "--owner", "acme", "--number", "5"]
+CREATED = {"data": {"createIssue": {"issue": {"id": "I9", "number": 9, "url": "https://i/9"}}}}
+ADDED = {"data": {"addProjectV2ItemById": {"item": {"id": "IT9"}}}}
+AREA = ["--field", "Area=x"]
+AREA_SET = [{"field": "Area", "value": "x"}]
+def made(fields, state="OPEN"):
+    return {"fields": fields, "state": state}
+PUB = resolve(public=True)
+CLOSING = {"call.3.json": named("Backlog"), "call.4.json": closed("COMPLETED"), "call.5.json": named("Done")}
+CLOSED_DONE = [{"closed": "COMPLETED"}, {"issueStatus": {"from": "Backlog", "to": "Done"}}]
 
 # (name, args, files, exit, calls, sent, applied or planned, a warning, a line of stderr)
 CASES = [
@@ -1992,55 +2053,123 @@ CASES = [
      "returned none"),
 ]
 
-bad = []
-for name, args, files, want_rc, want_calls, want_sent, want_done, want_warn, want_err in CASES:
-    d = os.path.join(tmp, name)
-    os.mkdir(d)
-    for fn, body in files.items():
-        with open(os.path.join(d, fn), "w") as fh:
-            fh.write(body if isinstance(body, str) else json.dumps(body))
-    env = dict(os.environ, PATH=stub + os.pathsep + os.environ["PATH"], HOME=d, SS_CASE=d,
-               GH_TASKS_CONFIG=os.path.join(d, "none.conf"))
-    try:
-        p = subprocess.run(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                           universal_newlines=True, timeout=30)
-    except subprocess.TimeoutExpired:
-        bad.append("%s: still running after 30s" % name)
-        continue
-    def read(fn):
-        path = os.path.join(d, fn)
-        return open(path).read() if os.path.exists(path) else ""
-    if p.returncode != want_rc:
-        bad.append("%s: exit %s, want %s: %s" % (name, p.returncode, want_rc, p.stderr.strip()[-300:]))
-    if read("calls") != want_calls:
-        bad.append("%s: calls %r, want %r" % (name, read("calls"), want_calls))
-    if read("sent") != want_sent:
-        bad.append("%s: sent %r, want %r" % (name, read("sent"), want_sent))
-    if want_err is not None and want_err not in p.stderr:
-        bad.append("%s: stderr lacks %r: %s" % (name, want_err, p.stderr.strip()[-300:]))
-    if want_rc == 77 and "preview feature" in p.stderr:
-        bad.append("%s: a missing scope is blamed on the preview feature" % name)
-    if want_done is None:
-        continue
-    try:
-        out = json.loads(p.stdout)
-    except ValueError:
-        bad.append("%s: output is not JSON: %r" % (name, p.stdout[:200]))
-        continue
-    done = out.get("planned" if "--dry-run" in args else "applied")
-    if done != want_done:
-        bad.append("%s: %r, want %r" % (name, done, want_done))
-    warned = [w for w in out.get("warnings", []) if want_warn and want_warn in w]
-    if bool(want_warn) != bool(warned):
-        bad.append("%s: warnings %r" % (name, out.get("warnings")))
-print("; ".join(bad) or "ok")
+# A dict in the seventh place names output keys to compare; a warning starting
+# with "!" must be absent.
+GUARD_CASES = [
+    ("add-public-board", ADD + AREA, {"call.1.json": PUB}, 78, "Q", "", None, None, "board 5 under acme is PUBLIC"),
+    ("add-public-board-ok", ADD + AREA + ["--public-ok"],
+     {"call.1.json": PUB, "call.2.json": CREATED, "call.3.json": ADDED, "call.4.json": FIELD}, 0, "QMMF", "",
+     made(AREA_SET), None, None),
+    # Fails if any add on a public board counts as a field write.
+    ("add-public-board-bare", ADD, {"call.1.json": PUB, "call.2.json": CREATED, "call.3.json": ADDED}, 0, "QMM",
+     "", made([]), None, None),
+    ("add-public-repo", ADD + AREA, {"call.1.json": resolve(vis="PUBLIC")}, 78, "Q", "", None, None,
+     "o/r is PUBLIC"),
+    # No Status field, so no workflow lookup and no wait.
+    ("add-no-status", ADD + AREA, {"call.1.json": resolve(), "call.2.json": CREATED, "call.3.json": ADDED,
+     "call.4.json": FIELD}, 0, "QMMF", "", made(AREA_SET), None, None),
+    ("add-status-dry", ADD + ["--field", "Status=Todo", "--dry-run"],
+     {"call.1.json": resolve(), "call.2.json": workflows()}, 0, "QQ", "",
+     made([{"field": "Status", "value": "Todo"}], None), "can close the new task", None),
+    # The only case that waits the full five seconds.
+    ("add-status-open", ADD + ["--field", "Status=Todo"],
+     dict({"call.1.json": resolve(), "call.2.json": workflows(), "call.3.json": CREATED, "call.4.json": ADDED,
+           "call.5.json": FIELD}, **{"call.%d.json" % n: state("OPEN") for n in range(6, 11)}), 0, "QQMMFQQQQQ",
+     "", made([{"field": "Status", "value": "Todo"}]), "can close the new task", None),
+    ("add-board-closes", ADD + ["--field", "Status=Done"],
+     {"call.1.json": resolve(), "call.2.json": workflows(), "call.3.json": CREATED, "call.4.json": ADDED,
+      "call.5.json": FIELD, "call.6.json": state("CLOSED")}, 0, "QQMMFQ", "", made(BOARDED, "CLOSED"),
+     "#9 is now CLOSED", None),
+    ("add-autoclose-off", ADD + ["--field", "Status=Done"],
+     {"call.1.json": resolve(), "call.2.json": workflows(autoclose=False), "call.3.json": CREATED,
+      "call.4.json": ADDED, "call.5.json": FIELD}, 0, "QQMMF", "", made(BOARDED), "!can close", None),
+    # jq prints a missing number as "null", which would pass for one.
+    ("add-no-number", ADD, {"call.1.json": resolve(), "call.2.json": {"data": {"createIssue": {"issue": None}}}},
+     1, "QM", "", None, None, "returned no number"),
+    ("add-status-cause", ADD + ["--field", "Status=Done", "--dry-run"],
+     {"call.1.json": PUB, "call.2.json": workflows()}, 78, "QQ", "", None, None,
+     "Setting Status can close the new task"),
+    ("close-public-board", CLOSE, {"call.1.json": PUB, "call.2.json": workflows()}, 78, "QQ", "", None, None,
+     "the board's Item closed workflow is on"),
+    ("close-public-board-ok", CLOSE + ["--public-ok"], dict(CLOSING, **{"call.1.json": PUB,
+     "call.2.json": workflows()}), 0, "QQQMQ", "", CLOSED_DONE, "sets #7's Status where anyone", None),
+    ("close-public-board-off", CLOSE, dict(CLOSING, **{"call.1.json": PUB,
+     "call.2.json": workflows(itemclosed=False)}), 0, "QQQMQ", "", CLOSED_DONE, "!anyone can read", None),
+    ("close-public-board-unread", CLOSE + ["--dry-run"], {"call.1.json": PUB, "call.2.fail": ""}, 78, "QQ", "",
+     None, None, "could not be read"),
+    # Off the board, a close changes no item, so there is nothing to look up.
+    ("close-off-public-board", CLOSE, dict(CLOSING, **{"call.1.json": resolve(public=True, on_board=False),
+     "call.2.json": named("Backlog"), "call.3.json": closed("COMPLETED"), "call.4.json": named("Done")}), 0,
+     "QQMQ", "", CLOSED_DONE, "not on board", None),
+]
+
+def run(cases):
+    bad = []
+    for name, args, files, want_rc, want_calls, want_sent, want_done, want_warn, want_err in cases:
+        d = os.path.join(tmp, name)
+        os.mkdir(d)
+        for fn, body in files.items():
+            with open(os.path.join(d, fn), "w") as fh:
+                fh.write(body if isinstance(body, str) else json.dumps(body))
+        env = dict(os.environ, PATH=stub + os.pathsep + os.environ["PATH"], HOME=d, SS_CASE=d,
+                   GH_TASKS_CONFIG=os.path.join(d, "none.conf"))
+        try:
+            p = subprocess.run(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               universal_newlines=True, timeout=30)
+        except subprocess.TimeoutExpired:
+            bad.append("%s: still running after 30s" % name)
+            continue
+        def read(fn):
+            path = os.path.join(d, fn)
+            return open(path).read() if os.path.exists(path) else ""
+        if p.returncode != want_rc:
+            bad.append("%s: exit %s, want %s: %s" % (name, p.returncode, want_rc, p.stderr.strip()[-300:]))
+        if read("calls") != want_calls:
+            bad.append("%s: calls %r, want %r" % (name, read("calls"), want_calls))
+        if read("sent") != want_sent:
+            bad.append("%s: sent %r, want %r" % (name, read("sent"), want_sent))
+        if want_err is not None and want_err not in p.stderr:
+            bad.append("%s: stderr lacks %r: %s" % (name, want_err, p.stderr.strip()[-300:]))
+        if want_rc == 77 and "preview feature" in p.stderr:
+            bad.append("%s: a missing scope is blamed on the preview feature" % name)
+        if want_done is None:
+            continue
+        try:
+            out = json.loads(p.stdout)
+        except ValueError:
+            bad.append("%s: output is not JSON: %r" % (name, p.stdout[:200]))
+            continue
+        if isinstance(want_done, dict):
+            for key, want in want_done.items():
+                if out.get(key) != want:
+                    bad.append("%s: %s %r, want %r" % (name, key, out.get(key), want))
+        else:
+            done = out.get("planned" if "--dry-run" in args else "applied")
+            if done != want_done:
+                bad.append("%s: %r, want %r" % (name, done, want_done))
+        absent = bool(want_warn) and want_warn.startswith("!")
+        needle = want_warn[1:] if absent else want_warn
+        warned = [w for w in out.get("warnings", []) if needle and needle in w]
+        if (bool(needle) and not absent) != bool(warned):
+            bad.append("%s: warnings %r" % (name, out.get("warnings")))
+    return "; ".join(bad) or "ok"
+print(run(CASES))
+print(run(GUARD_CASES))
 SETSTATUS_PY
   ss_got="$(python3 "$ss_tmp/setstatus.py" "$ss_tmp" 2>&1)"
   rm -rf "$ss_tmp"
-  if [[ "$ss_got" == ok ]]; then
+  if [[ "$(printf '%s\n' "$ss_got" | sed -n 1p)" == ok ]]; then
     pass "status set   only an open status is set, a closing one names its close, and a close reports the status"
   else
-    fail "status set   gh_tasks_update.sh --status misbehaved: $ss_got"
+    fail "status set   gh_tasks_update.sh --status misbehaved: $(printf '%s\n' "$ss_got" | sed -n 1p)"
+  fi
+  # A crash prints neither line, so the second check fails too rather than
+  # passing on a missing line.
+  if [[ "$ss_got" == *$'\n'* && "$(printf '%s\n' "$ss_got" | sed -n 2p)" == ok \
+        && "$(printf '%s\n' "$ss_got" | wc -l | tr -d ' ')" -eq 2 ]]; then
+    pass "board guard  adding and closing judge board fields by the board, and an add on an Auto-close board waits"
+  else
+    fail "board guard  gh_tasks_add.sh or gh_tasks_close.sh misbehaved: $(printf '%s\n' "$ss_got" | sed -n '2,$p')"
   fi
 fi
 
