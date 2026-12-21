@@ -96,12 +96,13 @@ This project follows [Keep a Changelog](https://keepachangelog.com/) loosely and
   `--public-ok` only for a public repository, so the fields it set on a private
   repository's task on a public board became world-readable unasked. A field
   written on a public board now needs it too, whether set with `--field` or by
-  the board's "Item added to project" workflow. Setting Status on a board whose
-  Auto-close workflow is on, or might be, warns that the new task can be
-  closed, waits a few seconds, and reports the task's `state`, which is null
-  when it could not be read. A run that stops after the task exists, from a
-  failed field write or an interrupt, names the task and says whether the
-  board may still close it. (#88)
+  the board's "Item added to project" workflow when it is on, or might be.
+  Setting Status on a board whose Auto-close workflow is on, or might be, warns
+  that the new task can be closed, waits a few seconds, and reports the task's
+  `state`, which is null when it could not be read. A run that stops once the
+  create is sent, from a failed field write or an interrupt, names the task,
+  or says one may have been created, and says whether the board may still
+  close it. (#88)
 - **Closing a task on a public board asks for `--public-ok`.** GitHub's "Item
   closed" workflow, on by default, sets an item's Status when its issue closes,
   on every board holding the issue, so a close changed a world-readable field

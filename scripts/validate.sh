@@ -237,10 +237,10 @@ shopt -u nullglob
 # or paren is read as code, and the syntax error surfaces wherever the misread
 # quoting breaks, often hundreds of lines below. Only the macOS job runs bash
 # 3.2, so this scan reads every comment inside one the way bash 3.2 does. The
-# canary must have lines 2, 15, 19, 23, 27 and 31 flagged and no others; 23 sits
-# after a here-string, which a scan taking it for a heredoc never reaches. A
-# file that ends inside a string or a heredoc must be reported as misread, since
-# it can hide a hit.
+# canary must have lines 2, 15, 19, 23, 27, 31 and 35 flagged and no others; 23
+# sits after a here-string, which a scan taking it for a heredoc never reaches.
+# A file that ends inside a string or a heredoc must be reported as misread,
+# since it can hide a hit.
 cs_tmp=$(mktemp -d "${TMPDIR:-/tmp}/validate-comsub.XXXXXX") \
   || { echo "validate.sh: cannot create a temporary directory under ${TMPDIR:-/tmp}" >&2; exit 1; }
 cat > "$cs_tmp/scan.py" <<'COMSUB_PY'
@@ -442,6 +442,10 @@ while read -r l; do :; done < <(
   # don't miss this one
   printf y
 )
+printf y | tee >(
+  # it's in a process substitution too
+  cat
+) >/dev/null
 COMSUB_CANARY
 printf 'x="never closed\n' > "$cs_tmp/misread.sh"
 printf 'cat <<END\nnever ended\n' > "$cs_tmp/misread-heredoc.sh"
@@ -454,8 +458,8 @@ shopt -u nullglob
 cs_canary="$(printf '%s\n' "$cs_out" | grep -F "$cs_tmp/canary.sh:" | cut -d: -f2 | paste -sd' ' -)"
 cs_raw="$(printf '%s\n' "$cs_out" | grep -vF "$cs_tmp/" || true)"
 rm -rf "$cs_tmp"
-if [[ "$cs_canary" != "2 15 19 23 27 31" ]]; then
-  fail "comsub notes  the canary flagged lines '$cs_canary', want '2 15 19 23 27 31', so the scan is not live"
+if [[ "$cs_canary" != "2 15 19 23 27 31 35" ]]; then
+  fail "comsub notes  the canary flagged lines '$cs_canary', want '2 15 19 23 27 31 35', so the scan is not live"
   printf '%s\n' "$cs_out" | sed 's/^/        /'
 elif ! printf '%s\n' "$cs_out" | grep -qF "misread.sh: the scan ended inside" \
      || ! printf '%s\n' "$cs_out" | grep -qF "misread-heredoc.sh: the scan ended inside" \
@@ -1481,6 +1485,21 @@ else
   fail "await close  gh_tasks_await_close answered wrongly: '$aw_got' (want 'CLOSED:2 OPEN:5 :5 :5 CLOSED:1 ')"
 fi
 
+# A placeholder gh_tasks_expand leaves in a query is sent to GitHub as written,
+# which rejects the whole query, and no stub reads the query text to notice.
+ex_got="$(
+  # shellcheck source=../plugin/bin/lib/gh_tasks_lib.sh
+  . plugin/bin/lib/gh_tasks_lib.sh
+  for q in "$GH_TASKS_BOARD_QUERY" "$GH_TASKS_ITEM_JQ" "$GH_TASKS_RESOLVE_QUERY"; do
+    { gh_tasks_expand "$q"; gh_tasks_expand "$q" nostatus; } | grep -oE '__[A-Z]+__' || true
+  done
+)"
+if [[ -z "$ex_got" ]]; then
+  pass "expand       every placeholder in the lib's queries is filled"
+else
+  fail "expand       gh_tasks_expand left placeholders: $(printf '%s' "$ex_got" | sort -u | tr '\n' ' ')"
+fi
+
 # A name holding a backslash must match itself. awk reads escapes in a -v value,
 # so a matcher passing the name that way compares a different string.
 bs_got="$(
@@ -2133,6 +2152,7 @@ if [ -e "$f.scope" ]; then
   echo "gh: your token is missing required scopes [read:project]" >&2; exit 1
 fi
 if [ -e "$f.fail" ]; then echo "gh: HTTP 502 (stub)" >&2; exit 1; fi
+if [ -e "$f.sleep" ]; then sleep "$(cat "$f.sleep")"; fi
 exec jq -r "$expr" "$f.json"
 """
 with open(os.path.join(stub, "gh"), "w") as fh:
@@ -2219,6 +2239,8 @@ CLOSING = {"call.3.json": named("Backlog"), "call.4.json": closed("COMPLETED"), 
 CLOSED_DONE = [{"closed": "COMPLETED"}, {"issueStatus": {"from": "Backlog", "to": "Done"}}]
 CLOSING_NOW = {"call.2.json": named("Backlog"), "call.3.json": closed("COMPLETED"), "call.4.json": named("Done")}
 ON_9 = [("P9", 9, True, "acme")]
+# A full page of other private boards, so the list reads as cut short.
+PAGE = [("P%d" % n, n, False, "acme") for n in range(10, 30)]
 
 # (name, args, files, exit, calls, sent, applied or planned, a warning, a line of stderr)
 CASES = [
@@ -2375,53 +2397,85 @@ GUARD_CASES = [
      "call.2.json": workflows()}), 0, "QQQMQ", "", CLOSED_DONE, "board 9 under acme is PUBLIC", None),
     ("close-other-private-board", CLOSE, dict(CLOSING_NOW, **{"call.1.json": resolve(others=[("P9", 9, False,
      "acme")])}), 0, "QQMQ", "", CLOSED_DONE, "!anyone can read", None),
-    # An item past the ones read may be this board's, and the unread boards may
+    # An item past a full page may be this board's, and the unread boards may
     # include a public one.
     ("close-cut-public", CLOSE + ["--dry-run"], {"call.1.json": resolve(public=True, on_board=False,
-     others=[("P8", 8, False, "acme")], total=21), "call.2.json": workflows()}, 78, "QQ", "", None, None,
-     "board 5 under acme"),
-    ("close-cut", CLOSE, {"call.1.json": resolve(on_board=False, others=[("P8", 8, False, "acme")], total=21)},
-     78, "Q", "", None, None, "only 1 were read"),
+     others=PAGE, total=21), "call.2.json": workflows()}, 78, "QQ", "", None, None,
+     "may set its Status on board 5 under acme, if #7 is on it"),
+    ("close-cut", CLOSE, {"call.1.json": resolve(on_board=False, others=PAGE, total=21)}, 78, "Q", "", None, None,
+     "only 20 were read"),
     ("close-cut-ok", CLOSE + ["--public-ok"], dict(CLOSING_NOW, **{"call.1.json": resolve(on_board=False,
-     others=[("P8", 8, False, "acme")], total=21)}), 0, "QQMQ", "", CLOSED_DONE, "first 1 of its 21", None),
+     others=PAGE, total=21)}), 0, "QQMQ", "", {"applied": CLOSED_DONE, "onBoard": None}, "first 20 of its 21",
+     None),
+    ("close-cut-on-ok", CLOSE + ["--public-ok"], dict(CLOSING_NOW, **{"call.1.json": resolve(others=PAGE[:19],
+     total=21)}), 0, "QQMQ", "", CLOSED_DONE, "is on 21 boards and only 20 were read", None),
+    # Fewer items than a page and fewer than the total: the rest are on boards
+    # this account cannot see, so none of them is public.
+    ("close-hidden", CLOSE, dict(CLOSING_NOW, **{"call.1.json": resolve(others=[("P8", 8, False, "acme")],
+     total=5)}), 0, "QQMQ", "", CLOSED_DONE, "this account cannot see", None),
+    ("close-ownerless", CLOSE, {"call.1.json": resolve(others=[("P9", 9, True, "")])}, 78, "Q", "", None, None,
+     "board 9 (owner unknown)"),
 ]
 
-# A stop during the wait after the add still names the task it created. The
-# signal goes to the whole process group, as Ctrl-C would.
-def interrupted():
-    d = os.path.join(tmp, "add-interrupted")
+# A stop once the create is sent says what it may have left: the task it
+# created, or that one may exist. Once the call numbered `at` has begun, the
+# signal goes to the whole process group, as Ctrl-C would, or with group False
+# to the script alone, which then runs its trap when that call returns. A want
+# starting with "!" must be absent.
+def interrupted(name, args, files, at, wants, group=True):
+    d = os.path.join(tmp, name)
     os.mkdir(d)
-    files = {"call.1.json": resolve(), "call.2.json": workflows(), "call.3.json": CREATED, "call.4.json": ADDED,
-             "call.5.json": FIELD}
-    files.update({"call.%d.json" % n: state("OPEN") for n in range(6, 11)})
     for fn, body in files.items():
         with open(os.path.join(d, fn), "w") as fh:
-            fh.write(json.dumps(body))
-    env = dict(os.environ, PATH=stub + os.pathsep + os.environ["PATH"], HOME=d, SS_CASE=d,
+            fh.write(body if isinstance(body, str) else json.dumps(body))
+    env = dict(os.environ, PATH=stub + os.pathsep + os.environ["PATH"], HOME=d, SS_CASE=d, TMPDIR=d,
                GH_TASKS_CONFIG=os.path.join(d, "none.conf"))
-    p = subprocess.Popen(ADD + ["--field", "Status=Todo"], env=env, stdout=subprocess.PIPE,
-                         stderr=subprocess.PIPE, universal_newlines=True, start_new_session=True)
+    p = subprocess.Popen(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         universal_newlines=True, start_new_session=True)
     count = os.path.join(d, "count")
     deadline = time.time() + 20
     while time.time() < deadline and p.poll() is None:
-        if os.path.exists(count) and open(count).read().strip() == "6":
+        if os.path.exists(count) and open(count).read().strip() == str(at):
             break
         time.sleep(0.05)
     if p.poll() is not None:
-        return "add-interrupted: finished before the wait began, exit %s" % p.returncode
-    os.killpg(p.pid, signal.SIGTERM)
+        return "%s: finished before call %d began, exit %s" % (name, at, p.returncode)
+    if group:
+        os.killpg(p.pid, signal.SIGTERM)
+    else:
+        os.kill(p.pid, signal.SIGTERM)
     try:
         _, err = p.communicate(timeout=30)
     except subprocess.TimeoutExpired:
         p.kill()
-        return "add-interrupted: still running after SIGTERM"
+        return "%s: still running after SIGTERM" % name
     bad = []
     if p.returncode != 143:
         bad.append("exit %s, want 143" % p.returncode)
-    for want in ("Task #9 was created", "may still close #9"):
-        if want not in err:
+    for want in wants:
+        if want.startswith("!") and want[1:] in err:
+            bad.append("stderr holds %r: %s" % (want[1:], err.strip()[-300:]))
+        elif not want.startswith("!") and want not in err:
             bad.append("stderr lacks %r: %s" % (want, err.strip()[-300:]))
-    return ("add-interrupted: " + "; ".join(bad)) if bad else ""
+    return ("%s: " % name + "; ".join(bad)) if bad else ""
+
+WAITING = dict({"call.1.json": resolve(), "call.2.json": workflows(), "call.3.json": CREATED,
+                "call.4.json": ADDED, "call.5.json": FIELD}, **{"call.%d.json" % n: state("OPEN") for n in range(6, 11)})
+INTERRUPTS = [
+    # During the wait: every field is set, so no field is named as in flight.
+    ("add-interrupted", ADD + ["--field", "Status=Todo"], WAITING, 6,
+     ["Task #9 was created", "may still close #9", "!was being set", "!Set the rest with"]),
+    # During a field write: Status is set, Area may or may not have landed.
+    ("add-interrupted-field", ADD + ["--field", "Status=Todo"] + AREA,
+     dict(WAITING, **{"call.6.json": FIELD, "call.6.sleep": "5"}), 6,
+     ["'Area' was being set", "Set the rest with: gh_tasks_update.sh 9", "may still close #9"]),
+    # During the create: its answer never arrives, so the task may or may not exist.
+    ("add-interrupted-create", ADD + AREA, {"call.1.json": resolve(), "call.2.json": CREATED, "call.2.sleep": "5"},
+     2, ["may have been created in o/r", "Check o/r before running this again"]),
+    # The create answers after the signal, so the report reads the number from it.
+    ("add-interrupted-answered", ADD + AREA, {"call.1.json": resolve(), "call.2.json": CREATED,
+     "call.2.sleep": "2"}, 2, ["Task #9 was created", "Set the rest with: gh_tasks_update.sh 9"], False),
+]
 
 def run(cases):
     bad = []
@@ -2474,7 +2528,7 @@ def run(cases):
             bad.append("%s: warnings %r" % (name, out.get("warnings")))
     return "; ".join(bad) or "ok"
 print(run(CASES))
-guard = [r for r in (run(GUARD_CASES), interrupted()) if r and r != "ok"]
+guard = [r for r in [run(GUARD_CASES)] + [interrupted(*c) for c in INTERRUPTS] if r and r != "ok"]
 print("; ".join(guard) or "ok")
 SETSTATUS_PY
   ss_got="$(python3 "$ss_tmp/setstatus.py" "$ss_tmp" 2>&1)"

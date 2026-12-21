@@ -300,7 +300,11 @@ repository, so a public repository needs `--public-ok`. A field the add writes
 follows the board, so a public board needs it too when the add sets a field
 with `--field`, or when the board's "Item added to project" workflow, which
 sets Status on every new item, is on or does not show that it is off. Placing a
-task on a public board with no field written needs nothing.
+task on a public board with no field written needs nothing. Only the board
+named is checked: another board's Auto-add workflow can also pull the new task
+in, by a repository filter or because it holds the parent, and that board's
+Item added to project workflow can set a Status there that the script cannot
+see.
 
 One exception covers Status. GitHub's built-in "Auto-close issue" workflow, on
 by default for a new board, closes the issue when its Status reaches the

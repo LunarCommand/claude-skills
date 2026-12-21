@@ -44,6 +44,11 @@ given with --field, or the Status the board's "Item added to project" workflow
 sets when it is on, or when the script cannot tell. Placing the task on a
 public board with no field written needs nothing.
 
+Only the board named is checked. Another board's Auto-add workflow can also
+pull the new task in, by a repository filter or because it holds the parent,
+and that board's Item added to project workflow can set a Status there, which
+this cannot see.
+
 Setting Status on a board whose Auto-close workflow is on can close the new
 task as soon as it is set. That is warned about, and the script then waits up
 to five seconds and reports the task's state, which is null when it could not
@@ -70,8 +75,8 @@ else
 fi
 gh_tasks_preflight
 trap 'gh_tasks_cleanup' EXIT
-# report_partial exists once the issue does, so an interrupt after that point
-# still names the task it created.
+# report_partial exists from just before the create is sent, so an interrupt
+# after that point says what it may have left behind.
 trap 'declare -F report_partial >/dev/null && report_partial; gh_tasks_cleanup; exit 130' INT
 trap 'declare -F report_partial >/dev/null && report_partial; gh_tasks_cleanup; exit 143' TERM
 
@@ -328,6 +333,49 @@ if [[ "$DRY" -eq 1 ]]; then
   exit 0
 fi
 
+# Defined before the create is sent, since the create can land before its
+# answer is read, so an interrupt from here on says what it may have left.
+NEW_NUM=""
+NEW_URL=""
+CREATED=""
+APPLIED=""
+APPLIED_N=0
+PENDING_FIELD=""
+STATUS_SENT=0
+STATUS_PENDING=0
+report_created() {
+  local bare="${NEW_URL%\"}"
+  echo "Task #$NEW_NUM was created: ${bare#\"}" >&2
+}
+# The board can close the task with no note once its Status is set, so a run
+# that stops after that says so.
+autoclose_note() {
+  [[ "$AUTOCLOSE" != false ]] || return 0
+  if [[ "$STATUS_SENT" -eq 1 ]]; then
+    echo "  The board's Status field was set, so board $NUMBER's Auto-close workflow may still close #$NEW_NUM." >&2
+  elif [[ "$STATUS_PENDING" -eq 1 ]]; then
+    echo "  The board's Status field may have been set, so board $NUMBER's Auto-close workflow may close #$NEW_NUM." >&2
+  fi
+}
+report_partial() {
+  if [[ -z "$NEW_NUM" ]]; then
+    NEW_NUM="$(gh_tasks_resolved "$CREATED" NUM)"
+    NEW_URL="$(gh_tasks_resolved "$CREATED" URL)"
+  fi
+  if [[ -z "$NEW_NUM" ]]; then
+    echo "It stopped while creating the task, so a task may have been created in $REPO." >&2
+    echo "  Check $REPO before running this again." >&2
+    return 0
+  fi
+  report_created
+  echo "  It stopped before finishing. Fields set: ${APPLIED:-none}." >&2
+  [[ -n "$PENDING_FIELD" ]] \
+    && echo "  '$PENDING_FIELD' was being set when it stopped, and may or may not have landed." >&2
+  [[ "$APPLIED_N" -lt "${#P_FID[@]}" ]] \
+    && echo "  Set the rest with: gh_tasks_update.sh $NEW_NUM" >&2
+  autoclose_note
+}
+
 CREATE_STATUS=0
 CREATED="$(gh_tasks_api \
   -f repo="$REPO_ID" -f title="$TITLE" -f body="$BODY" \
@@ -362,28 +410,6 @@ fi
 
 # The issue exists from here on, so nothing below may fail silently: every exit
 # names it first.
-report_created() {
-  local bare="${NEW_URL%\"}"
-  echo "Task #$NEW_NUM was created: ${bare#\"}" >&2
-}
-# The board can close the task with no note once its Status is set, so a run
-# that stops after that says so.
-STATUS_SENT=0
-STATUS_PENDING=0
-autoclose_note() {
-  [[ "$AUTOCLOSE" != false ]] || return 0
-  if [[ "$STATUS_SENT" -eq 1 ]]; then
-    echo "  The board's Status field was set, so board $NUMBER's Auto-close workflow may still close #$NEW_NUM." >&2
-  elif [[ "$STATUS_PENDING" -eq 1 ]]; then
-    echo "  The board's Status field may have been set, so board $NUMBER's Auto-close workflow may close #$NEW_NUM." >&2
-  fi
-}
-report_partial() {
-  report_created
-  echo "  It stopped before finishing. Fields set: ${APPLIED:-none}." >&2
-  autoclose_note
-}
-
 # projectV2Ids above does place the issue on the board, but the created issue's
 # own projectItems come back empty in that same response, so the item ID has to
 # be asked for separately. Adding an issue a board already holds answers with
@@ -437,11 +463,11 @@ if [[ -z "$ITEM_ID" ]]; then
   add_warning "the new task's item on board $NUMBER under $LOGIN could not be read, so whether its fields can be set is unsettled"
 fi
 
-APPLIED=""
 if [[ -n "$ITEM_ID" && "${#P_FID[@]}" -gt 0 ]]; then
   for ((i = 0; i < ${#P_FID[@]}; i++)); do
     STATUS=0
     [[ "${P_STATUS[$i]}" -eq 1 ]] && STATUS_PENDING=1
+    PENDING_FIELD="${P_NAME[$i]}"
     OUT="$(gh_tasks_field_write "$PROJECT_ID" "$ITEM_ID" "${P_FID[$i]}" "${P_KIND[$i]}" "${P_VID[$i]}")" || STATUS=$?
     if [[ "$STATUS" -ne 0 ]] || [[ -z "$OUT" ]]; then
       report_created
@@ -454,8 +480,10 @@ if [[ -n "$ITEM_ID" && "${#P_FID[@]}" -gt 0 ]]; then
       STATUS_SENT=1
       STATUS_PENDING=0
     fi
+    PENDING_FIELD=""
     [[ -n "$APPLIED" ]] && APPLIED="$APPLIED, "
     APPLIED="$APPLIED${P_NAME[$i]}"
+    APPLIED_N=$((APPLIED_N + 1))
   done
 fi
 

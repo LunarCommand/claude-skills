@@ -205,11 +205,17 @@ gh_tasks_expand() {
   [[ "${2:-}" == nostatus ]] && status=""
   doc="${doc//__FIELDPAGE__/$page}"
   doc="${doc//__ISSUESTATUS__/$status}"
+  doc="${doc//__ITEMSPAGE__/$GH_TASKS_ITEMS_PAGE}"
   printf '%s' "${doc//__FIELDVALUES__/$GH_TASKS_FIELD_VALUES}"
 }
 
-# A per-call stderr file, removed by the caller's EXIT trap as well as here, so
-# a signal arriving mid-call cannot leak it.
+# How many of an issue's board items the resolve reads. Only a full page can
+# leave items unread.
+GH_TASKS_ITEMS_PAGE=20
+
+# A per-call stderr file, removed once the call returns. The caller's EXIT trap
+# removes it too, but only for a call made in the main shell: most calls run
+# inside a $( ), where a signal arriving mid-call can leave it behind.
 GH_TASKS_ERR=""
 gh_tasks_cleanup() {
   [[ -n "$GH_TASKS_ERR" ]] && rm -f "$GH_TASKS_ERR"
@@ -550,7 +556,7 @@ GH_TASKS_RESOLVE_QUERY='query($login: String!, $num: Int!, $owner: String!, $nam
       state
       url
       parent { number }
-      projectItems(first: 20) {
+      projectItems(first: __ITEMSPAGE__) {
         totalCount
         nodes {
           id
@@ -950,8 +956,9 @@ gh_tasks_visibility_guard() {
 # visible as the board, whatever the issue's repository; anything written to the
 # issue is as visible as the repository. $5 and $6 are 1 when the write touches
 # the issue or the board's fields, and $8 names the board in a refusal. $9, when
-# given, is printed ahead of either visibility refusal: it says the write can
-# close the issue, which a refusal would otherwise hide.
+# given, is printed ahead of either visibility refusal: it names what makes the
+# write reach a public place, such as a workflow that closes the issue or sets
+# a board's Status, which a refusal would otherwise hide.
 gh_tasks_write_guard() {
   local declared="$1" vis="$2" repo="$3" board_public="$4"
   local issue_write="$5" field_write="$6" ok="$7" board="$8" cause="${9:-}" repo_ok=1 mismatch=0

@@ -200,8 +200,14 @@ PROJECT_ID="$(gh_tasks_resolved "$RESOLVED" PROJECT)"
 ITEMS_TOTAL="$(gh_tasks_resolved "$RESOLVED" ITEMSTOTAL)"
 BOARD_ITEMS="$(printf '%s\n' "$RESOLVED" | awk -F'\t' '$1 == "BOARDITEM"')"
 ITEMS_READ="$(printf '%s' "$BOARD_ITEMS" | awk 'END { print NR }')"
+# A page that came back full may have left items unread. One that came back
+# short of the total left out items on boards this account cannot see, and a
+# public board is visible to everyone, so those are not public.
 ITEMS_CUT=0
-[[ "${ITEMS_TOTAL:-0}" -gt "$ITEMS_READ" ]] && ITEMS_CUT=1
+ITEMS_HIDDEN=0
+if [[ "${ITEMS_TOTAL:-0}" -gt "$ITEMS_READ" ]]; then
+  if [[ "$ITEMS_READ" -ge "$GH_TASKS_ITEMS_PAGE" ]]; then ITEMS_CUT=1; else ITEMS_HIDDEN=1; fi
+fi
 
 WARNINGS=""
 add_warning() {
@@ -215,6 +221,8 @@ if [[ -z "$ITEM_ID" && "$ITEMS_CUT" -eq 1 ]]; then
 elif [[ -z "$ITEM_ID" ]]; then
   add_warning "issue #$ISSUE is not on board $NUMBER under $LOGIN, so closing it changes no item there"
 fi
+[[ "$ITEMS_HIDDEN" -eq 1 ]] \
+  && add_warning "GitHub showed $ITEMS_READ of #$ISSUE's $ITEMS_TOTAL board items; the rest are on boards this account cannot see"
 
 # GitHub's "Item closed" workflow sets an item's Status when its issue closes,
 # on every board holding the issue, so a close writes a world-readable field on
@@ -223,21 +231,34 @@ fi
 FIELD_WRITE=0
 G_BOARD="board $NUMBER under $LOGIN"
 CLOSE_CAUSE=""
+# $3 is "maybe" when the issue may not be on the board at all.
 item_closed_on() {
-  local label="board $2 under $1" answer line
-  # stdin is the board list the caller loops over.
-  answer="$(gh_tasks_board_workflow "$1" "$2" "item closed" </dev/null)"
+  local label="board $2 under $1" answer line verb=sets if_on=""
+  if [[ "${3:-}" == maybe ]]; then
+    verb="may set"
+    if_on=", if #$ISSUE is on it"
+  fi
+  if [[ -z "$1" ]]; then
+    label="board $2 (owner unknown)"
+    answer=ownerless
+  else
+    # stdin is the board list the caller loops over.
+    answer="$(gh_tasks_board_workflow "$1" "$2" "item closed" </dev/null)"
+  fi
   [[ "$answer" == false ]] && return 0
   case "$answer" in
     (true)
-      line="Closing #$ISSUE sets its Status on $label: that board's Item closed workflow is on."
-      add_warning "$label is PUBLIC and its Item closed workflow is on, so this close sets #$ISSUE's Status there, where anyone can read it" ;;
+      line="Closing #$ISSUE $verb its Status on $label$if_on: that board's Item closed workflow is on."
+      add_warning "$label is PUBLIC and its Item closed workflow is on, so this close $verb #$ISSUE's Status there$if_on, where anyone can read it" ;;
     (unknown)
-      line="Closing #$ISSUE may set its Status on $label: its workflow list does not show whether Item closed is on."
-      add_warning "$label is PUBLIC and its workflow list does not show whether Item closed is on, so this close may set #$ISSUE's Status there, where anyone can read it" ;;
+      line="Closing #$ISSUE may set its Status on $label$if_on: its workflow list does not show whether Item closed is on."
+      add_warning "$label is PUBLIC and its workflow list does not show whether Item closed is on, so this close may set #$ISSUE's Status there$if_on, where anyone can read it" ;;
+    (ownerless)
+      line="Closing #$ISSUE may set its Status on $label: GitHub did not say who owns it, so its workflows could not be checked."
+      add_warning "$label is PUBLIC and its workflows could not be checked, so this close may set #$ISSUE's Status there, where anyone can read it" ;;
     (*)
-      line="Closing #$ISSUE may set its Status on $label: its workflows could not be read, so whether Item closed is on is unknown; a retry may settle it."
-      add_warning "$label is PUBLIC and its workflows could not be read, so this close may set #$ISSUE's Status there, where anyone can read it" ;;
+      line="Closing #$ISSUE may set its Status on $label$if_on: its workflows could not be read, so whether Item closed is on is unknown; a retry may settle it."
+      add_warning "$label is PUBLIC and its workflows could not be read, so this close may set #$ISSUE's Status there$if_on, where anyone can read it" ;;
   esac
   [[ "$FIELD_WRITE" -eq 1 ]] || G_BOARD="$label"
   FIELD_WRITE=1
@@ -245,10 +266,11 @@ item_closed_on() {
   CLOSE_CAUSE="$CLOSE_CAUSE$line"
 }
 if [[ "$STATE" == OPEN ]]; then
-  # An item past the ones read may be this board's, so a list cut short counts
-  # as the issue being on it.
-  if [[ "$B_PUBLIC" == true ]] && { [[ -n "$ITEM_ID" ]] || [[ "$ITEMS_CUT" -eq 1 ]]; }; then
+  # An item past the ones read may be this board's.
+  if [[ "$B_PUBLIC" == true && -n "$ITEM_ID" ]]; then
     item_closed_on "$LOGIN" "$NUMBER"
+  elif [[ "$B_PUBLIC" == true && "$ITEMS_CUT" -eq 1 ]]; then
+    item_closed_on "$LOGIN" "$NUMBER" maybe
   fi
   while IFS=$'\t' read -r _ pid pub num owner; do
     [[ -n "$pid" && "$pid" != "$PROJECT_ID" && "$pub" == true ]] || continue
@@ -397,7 +419,10 @@ printf '  "issue": %s,\n' "$ISSUE"
 printf '  "title": %s,\n' "${I_TITLE:-null}"
 printf '  "state": "%s",\n' "$STATE"
 printf '  "url": %s,\n' "${I_URL:-null}"
-printf '  "onBoard": %s,\n' "$([[ -n "$ITEM_ID" ]] && echo true || echo false)"
+ON_BOARD=false
+[[ -n "$ITEM_ID" ]] && ON_BOARD=true
+[[ -z "$ITEM_ID" && "$ITEMS_CUT" -eq 1 ]] && ON_BOARD=null
+printf '  "onBoard": %s,\n' "$ON_BOARD"
 printf '  "reason": "%s",\n' "$STATE_REASON"
 printf '  "duplicateOf": %s,\n' "${DUP:-null}"
 printf '  "%s": [%s],\n' "$([[ "$DRY" -eq 1 ]] && echo planned || echo applied)" "$APPLIED"
