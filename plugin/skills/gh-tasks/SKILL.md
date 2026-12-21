@@ -169,12 +169,13 @@ exception is a Status change that can close the task, below.
 `gh_tasks_update.sh 9 --status "In progress"`. The name is matched against the
 repository's own statuses, exactly and then ignoring case, and a name it does
 not have refuses and lists the ones it does. A status that closes the issue,
-such as Done, refuses and points at `gh_tasks_close.sh`, which posts the note
-first. So does a closed issue, since reopening is not implemented. The change
-is written to the issue, so a public repository needs `--public-ok`, and it
-leaves the board's Status alone: say that the board's was not changed, and set
-it with `--field` only if the user asks. A status the issue already has sends
-nothing, and a warning says so.
+such as Done, is a close: it refuses and names the `gh_tasks_close.sh` reason
+that closes the task with that status, posting the note first. A closed issue
+refuses too, since reopening is not implemented. The change is written to the
+issue, so a public repository needs `--public-ok`, and it leaves the board's
+Status alone: say that the board's was not changed, and set it with `--field`
+only if the user asks. A status the issue already has sends nothing, and a
+warning says so.
 
 **The body is never rewritten.** A task's body says what is true now and its
 comments are its history, so a correction, a reversal or a change of mind is
@@ -196,6 +197,11 @@ reopening is not implemented: a task closed by mistake is the user's to fix by
 hand. The reason is `completed`, `not-planned` or `duplicate`, and a duplicate
 has to name what it duplicates with `--duplicate-of N`. An already-closed task
 is refused rather than closed again.
+
+GitHub gives a closed issue the status matching its reason: Done, Not planned
+or Duplicate. The output reports it under `issueStatus`, before and after the
+close. So "mark task 7 done" or "set it to not planned" is a close: propose the
+reason and the note, wait, and close with `gh_tasks_close.sh`.
 
 Closing writes nothing to the board itself. GitHub's "Item closed" workflow,
 on by default, sets Status when an issue closes. On a board without it, a field
@@ -311,12 +317,11 @@ after the issue exists, and a failure there names the task that was created:
 repeat that to the user, because the task is real and its fields are not what
 was asked for. `gh_tasks_update.sh` reports the same way when it stops part way.
 
-Not implemented, and worth saying plainly rather than working around: closing a
-task through its issue status, setting that status while creating a task,
-clearing it, reopening a closed task, clearing a parent, multi-select fields,
-changing a body, moving a task to the bottom of the order, adding an existing
-issue to the board, creating a field, and removing, renaming or recolouring an
-option.
+Not implemented, and worth saying plainly rather than working around: setting an
+issue status while creating a task, clearing it, reopening a closed task,
+clearing a parent, multi-select fields, changing a body, moving a task to the
+bottom of the order, adding an existing issue to the board, creating a field,
+and removing, renaming or recolouring an option.
 
 ## Answering "where are we"
 

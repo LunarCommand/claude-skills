@@ -294,10 +294,12 @@ name and value and prints what it would send without sending it.
 
 A task's status is its issue's own status, which GitHub keeps apart from any
 board's Status field, and both readers report it. `--status` sets it to one that
-keeps the issue open; the board's Status stays a field like any other. GitHub
-marks issue statuses as a preview, so when either reader fails while asking for
-them it reads again without them, with a warning. A `--status` run that cannot
-read them stops instead, with nothing written.
+keeps the issue open; the board's Status stays a field like any other. A status
+that closes the issue is a close, so it goes through `gh_tasks_close.sh`, which
+gives the issue the status matching its reason. GitHub marks issue statuses as a
+preview, so when either reader fails while asking for them it reads again
+without them, with a warning. A `--status` run that cannot read them stops
+instead, with nothing written.
 
 Closing posts its note before it closes, so the reason is in the task's history
 and not only in its state. There is no reopen, by design: an undo would make a

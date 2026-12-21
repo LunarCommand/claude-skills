@@ -831,12 +831,14 @@ gh_tasks_milestone_pick() {
 # run that sets a status reads them: the schema marks them as public preview,
 # and a run that does not need them should not fail when they change. A
 # category's state says whether the status closes the issue, which holds for a
-# category GitHub adds later as well as for the ones it has now.
+# category GitHub adds later as well as for the ones it has now, and its
+# stateReason is the reason that close records. A status with no reason reads
+# "-", since `read` with a tab IFS drops an empty column and shifts the name.
 GH_TASKS_STATUS_QUERY='query($owner: String!, $name: String!, $num: Int!) {
   repository(owner: $owner, name: $name) {
     planningStatuses(first: 100) {
       totalCount
-      nodes { id name category { state } }
+      nodes { id name category { state stateReason } }
     }
     issue(number: $num) { state status { id name } viewerCanSetStatus }
   }
@@ -848,7 +850,8 @@ GH_TASKS_STATUS_JQ='
   "CURRENT\t\($r.issue.status.name // "" | gsub("[\r\n]"; "\ufffd"))",
   "CANSET\t\($r.issue.viewerCanSetStatus // false)",
   "STATUSESTOTAL\t\($r.planningStatuses.totalCount // 0)",
-  (($r.planningStatuses.nodes // [])[] | "STATUS\t\(.id)\t\(.category.state)\t\(.name | gsub("[\r\n]"; "\ufffd"))")'
+  (($r.planningStatuses.nodes // [])[]
+    | "STATUS\t\(.id)\t\(.category.state)\t\(.category.stateReason // "-")\t\(.name | gsub("[\r\n]"; "\ufffd"))")'
 
 # Prints the tagged lines above for issue $2 in repository $1. Returns
 # gh_tasks_api's status.
@@ -858,12 +861,13 @@ gh_tasks_status_lookup() {
 }
 
 # Picks the status named $2 from the STATUS lines in $1 and prints
-# "id<TAB>state<TAB>name", where state is OPEN for a status that keeps the issue
-# open. Every refusal returns 1, and one for a name matching nothing lists the
+# "id<TAB>state<TAB>reason<TAB>name", where state is OPEN for a status that
+# keeps the issue open and reason is the stateReason a closing one records.
+# Every refusal returns 1, and one for a name matching nothing lists the
 # repository's statuses.
 gh_tasks_status_pick() {
   local lines="$1" want="$2" repo="$3" out kind
-  out="$(gh_tasks_name_match "$lines" STATUS STATUSESTOTAL 4 "$want")"
+  out="$(gh_tasks_name_match "$lines" STATUS STATUSESTOTAL 5 "$want")"
   kind="${out%%$'\t'*}"
   case "$kind" in
     (HIT) printf '%s' "${out#HIT$'\t'}"; return 0 ;;
@@ -881,7 +885,7 @@ gh_tasks_status_pick() {
       fi
       echo "Error: $repo has no issue status named '$want'. Its statuses:" >&2
       printf '%s\n' "$lines" | awk -F'\t' '$1 == "STATUS" {
-        t = $4; for (i = 5; i <= NF; i++) t = t "\t" $i
+        t = $5; for (i = 6; i <= NF; i++) t = t "\t" $i
         print "    " t ($3 == "CLOSED" ? " (closes the issue)" : "") }' >&2 ;;
   esac
   return 1

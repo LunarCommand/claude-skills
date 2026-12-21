@@ -55,9 +55,11 @@ what had already been applied. The writes go in this order: status, board
 fields, parent, title, milestone, and the note last, so a note explaining a
 change posts only once the change has landed.
 
---status refuses a status that closes the issue, such as Done, and a closed
-issue: closing is gh_tasks_close.sh's, and reopening is not implemented. Issue
-statuses are a GitHub preview feature, read only when --status is given.
+--status refuses a status that closes the issue, such as Done, and names the
+gh_tasks_close.sh reason that closes it with that status instead, since a close
+posts its note first. A closed issue is refused too: reopening is not
+implemented. Issue statuses are a GitHub preview feature, read only when
+--status is given.
 
 A change to board fields alone needs --public-ok only when the board is
 public. A field value lives on the board, so a private board keeps it private
@@ -278,6 +280,8 @@ for spec in ${SETS[@]+"${SETS[@]}"}; do
   gh_tasks_field_value "$RESOLVED" "$FID" "$KIND" "$CANON" "${spec#*=}" \
     "$REPO" "$LOGIN" "$NUMBER" "$SOURCE"
   IS_STATUS=0
+  # GitHub will not rename a board's built-in Status field, and no other field
+  # may take the name in any case, so the name finds the field Auto-close watches.
   if [[ "$(printf '%s' "$CANON" | tr '[:upper:]' '[:lower:]')" == status ]]; then
     IS_STATUS=1
     STATUS_SET=1
@@ -418,11 +422,17 @@ if [[ "$HAVE_STATUS" -eq 1 ]]; then
     exit 1
   fi
   PICKED="$(gh_tasks_status_pick "$ST_LINES" "$STATUS_WANT" "$REPO")" || exit 1
-  IFS=$'\t' read -r ST_ID ST_STATE ST_NAME <<<"$PICKED"
+  IFS=$'\t' read -r ST_ID ST_STATE ST_REASON ST_NAME <<<"$PICKED"
   if [[ "$ST_STATE" == CLOSED ]]; then
-    echo "Error: the status '$ST_NAME' closes the issue, and closing through a status is" >&2
-    echo "  not implemented. Close it with gh_tasks_close.sh, which posts the note first," >&2
-    echo "  and give the --reason that fits: completed (the default), not-planned or duplicate." >&2
+    echo "Error: the status '$ST_NAME' closes the issue, so setting it is a close. Nothing" >&2
+    echo "  was written. gh_tasks_close.sh closes it with the note posted first, and GitHub" >&2
+    case "$ST_REASON" in
+      (COMPLETED)   echo "  gives it the matching status: run it with --reason completed." >&2 ;;
+      (NOT_PLANNED) echo "  gives it the matching status: run it with --reason not-planned." >&2 ;;
+      (DUPLICATE)   echo "  gives it the matching status: run it with --duplicate-of N." >&2 ;;
+      (*)           echo "  gives it the status matching the --reason that fits: completed (the default)," >&2
+                    echo "  not-planned or duplicate." >&2 ;;
+    esac
     exit 1
   fi
   if [[ "$ST_STATE" != OPEN ]]; then
