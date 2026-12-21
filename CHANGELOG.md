@@ -59,10 +59,15 @@ This project follows [Keep a Changelog](https://keepachangelog.com/) loosely and
   progress"` sets the issue's own status, matched against the repository's
   statuses exactly and then ignoring case. The skill now treats that status as
   the task's, and the board's Status as a field like any other. A status that
-  closes the issue is refused with a pointer to `gh_tasks_close.sh`, as is a
-  closed issue, and a public repository needs `--public-ok`. Only a run given
-  `--status` reads the statuses, so other changes keep working if GitHub alters
-  the preview. (#85)
+  closes the issue is refused, naming the `gh_tasks_close.sh` reason that closes
+  it with that status, and so is a closed issue. A public repository needs
+  `--public-ok`. Only a run given `--status` reads the statuses, so other
+  changes keep working if GitHub alters the preview. (#85)
+- **A close reports the issue's status.** GitHub gives a closed issue the status
+  matching its reason, Done, Not planned or Duplicate, so `gh_tasks_close.sh`
+  already closes through the issue's status. Its output now reports that status
+  before and after the close. A status that cannot be read, since statuses are a
+  preview, is a warning and never a failed close. (#85)
 - **A name holding a line break can no longer pass for the scripts' own data.**
   The scripts read GitHub's answers as tagged lines, with a field, option,
   label, milestone or workflow name last on its line. A line break inside such

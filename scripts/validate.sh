@@ -1780,7 +1780,8 @@ fi
 
 # gh_tasks_status_pick decides which issue status a name means, on fixed lines.
 # A tie or an unread list refuses rather than choosing, and the closing state
-# comes back with the pick so the caller can refuse it.
+# and reason come back with the pick so the caller can refuse it and name the
+# close that would set it.
 sp_got="$(
   # shellcheck source=../plugin/bin/lib/gh_tasks_lib.sh
   . plugin/bin/lib/gh_tasks_lib.sh
@@ -1789,17 +1790,17 @@ sp_got="$(
     r="$(gh_tasks_status_pick "$1" "$2" o/r 2>/dev/null)" || rc=$?
     printf '%s %s\n' "$rc" "$(printf '%s' "$r" | tr '\t' '|')"
   }
-  L=$'STATUSESTOTAL\t3\nSTATUS\tS1\tOPEN\tIn progress\nSTATUS\tS2\tOPEN\tin progress\nSTATUS\tS3\tCLOSED\tDone'
+  L=$'STATUSESTOTAL\t3\nSTATUS\tS1\tOPEN\t-\tIn progress\nSTATUS\tS2\tOPEN\t-\tin progress\nSTATUS\tS3\tCLOSED\tCOMPLETED\tDone'
   pick "$L" "In progress"; pick "$L" "IN PROGRESS"; pick "$L" "done"; pick "$L" "Nope"
-  L=$'STATUSESTOTAL\t150\nSTATUS\tS9\tOPEN\tTodo'
+  L=$'STATUSESTOTAL\t150\nSTATUS\tS9\tOPEN\t-\tTodo'
   pick "$L" "todo"; pick "$L" "Todo"
   pick $'STATUSESTOTAL\t0' "Todo"
 )"
-sp_want=$'0 S1|OPEN|In progress\n1 \n0 S3|CLOSED|Done\n1 \n1 \n0 S9|OPEN|Todo\n1 '
+sp_want=$'0 S1|OPEN|-|In progress\n1 \n0 S3|CLOSED|COMPLETED|Done\n1 \n1 \n0 S9|OPEN|-|Todo\n1 '
 if [[ "$sp_got" == "$sp_want" ]]; then
   pass "status pick  exact before case-folded; a tie, an unread list and no match refuse"
 else
-  fail "status pick  gh_tasks_status_pick chose wrongly (rc id|state|name, one per case):"
+  fail "status pick  gh_tasks_status_pick chose wrongly (rc id|state|reason|name, one per case):"
   diff <(printf '%s\n' "$sp_want") <(printf '%s\n' "$sp_got") | sed 's/^/        /'
 fi
 
@@ -1875,13 +1876,14 @@ def resolve(state="OPEN", vis="PRIVATE"):
                                                   "nodes": [{"id": "IT1", "project": {"id": "P1", "number": 5}}]}}}}}
 
 def statuses(current="S2", canset=True, state="OPEN", listed=True):
-    nodes = [("S1", "Todo", "OPEN"), ("S2", "Backlog", "OPEN"), ("S4", "In progress", "OPEN"),
-             ("S5", "Done", "CLOSED"), ("S6", "Odd", None)]
-    cur = next(({"id": i, "name": n} for i, n, _ in nodes if i == current), None)
+    nodes = [("S1", "Todo", "OPEN", None), ("S2", "Backlog", "OPEN", None), ("S4", "In progress", "OPEN", None),
+             ("S5", "Done", "CLOSED", "COMPLETED"), ("S7", "Not planned", "CLOSED", "NOT_PLANNED"),
+             ("S8", "Duplicate", "CLOSED", "DUPLICATE"), ("S9", "Shut", "CLOSED", None), ("S6", "Odd", None, None)]
+    cur = next(({"id": i, "name": n} for i, n, _, _ in nodes if i == current), None)
     return {"data": {"repository": {
         "planningStatuses": {"totalCount": len(nodes),
-                             "nodes": [{"id": i, "name": n, "category": s and {"state": s}}
-                                       for i, n, s in nodes]} if listed else None,
+                             "nodes": [{"id": i, "name": n, "category": s and {"state": s, "stateReason": r}}
+                                       for i, n, s, r in nodes]} if listed else None,
         "issue": {"state": state, "status": cur, "viewerCanSetStatus": canset}}}}
 
 def stored(sid, name):
@@ -1903,6 +1905,14 @@ BOARD = ["--field", "Status=Done"]
 SHUT = {"call.1.json": resolve(), "call.2.json": AUTOCLOSE, "call.3.json": statuses(),
         "call.4.json": stored("S4", "In progress"), "call.5.json": FIELD, "call.6.json": state("CLOSED")}
 MOVED = [{"issueStatus": {"from": "Backlog", "to": "In progress"}}]
+CLOSE = ["plugin/bin/gh_tasks_close.sh", "7", "--repo", "o/r", "--owner", "acme", "--number", "5"]
+def closed(reason):
+    return {"data": {"closeIssue": {"issue": {"state": "CLOSED", "stateReason": reason}}}}
+def named(name):
+    return {"data": {"repository": {"issue": {"status": name and {"name": name}}}}}
+SHUT_NP = {"call.1.json": resolve(), "call.2.json": named("Backlog"), "call.3.json": COMMENT,
+           "call.4.json": closed("NOT_PLANNED"), "call.5.json": named("Not planned")}
+CLOSED_NP = [{"comment": "https://c"}, {"closed": "NOT_PLANNED"}]
 BOARDED = [{"field": "Status", "value": "Done"}]
 
 # (name, args, files, exit, calls, sent, applied or planned, a warning, a line of stderr)
@@ -1931,7 +1941,30 @@ CASES = [
      "The board's Status field may have been set"),
     ("note-fails", SET + BOARD + ["--note", "why"], dict(SHUT, **{"call.6.fail": ""}), 1, "QQQSFN", "S4", None,
      None, "The board's Status field was set"),
-    ("closing", RUN + ALSO + ["--status", "done"], OK, 1, "QQ", "", None, None, "the --reason that fits"),
+    ("closing", RUN + ALSO + ["--status", "done"], OK, 1, "QQ", "", None, None, "--reason completed"),
+    ("closing-not-planned", RUN + ["--status", "not planned"], OK, 1, "QQ", "", None, None,
+     "--reason not-planned"),
+    ("closing-duplicate", RUN + ["--status", "duplicate"], OK, 1, "QQ", "", None, None, "--duplicate-of N"),
+    ("closing-no-reason", RUN + ["--status", "shut"], OK, 1, "QQ", "", None, None, "the --reason that fits"),
+    # gh_tasks_close.sh reads the issue's status around the close, before the note
+    # so "from" is the status the task had, and a failed read never fails a close.
+    ("close-status", CLOSE + ["--reason", "not-planned", "--note", "why"], SHUT_NP, 0, "QQNMQ", "",
+     CLOSED_NP + [{"issueStatus": {"from": "Backlog", "to": "Not planned"}}], None, None),
+    ("close-after-fails", CLOSE + ["--reason", "not-planned", "--note", "why"],
+     dict(SHUT_NP, **{"call.5.fail": ""}), 0, "QQNMQ", "", CLOSED_NP, "after the close", None),
+    ("close-before-fails", CLOSE + ["--reason", "not-planned", "--note", "why"],
+     dict(SHUT_NP, **{"call.2.fail": ""}), 0, "QQNMQ", "",
+     CLOSED_NP + [{"issueStatus": {"from": None, "to": "Not planned"}}], "before the close", None),
+    ("close-no-status", CLOSE, dict(SHUT_NP, **{"call.2.json": named(None), "call.3.json": closed("COMPLETED"),
+     "call.4.json": named(None)}), 0, "QQMQ", "",
+     [{"closed": "COMPLETED"}, {"issueStatus": {"from": None, "to": None}}], None, None),
+    # An empty answer to a status read reads as null; without that the output is
+    # not JSON.
+    ("close-empty-answer", CLOSE + ["--reason", "not-planned", "--note", "why"],
+     dict(SHUT_NP, **{"call.2.json": "", "call.5.json": ""}), 0, "QQNMQ", "",
+     CLOSED_NP + [{"issueStatus": {"from": None, "to": None}}], None, None),
+    ("close-dry-run", CLOSE + ["--dry-run"], {"call.1.json": resolve()}, 0, "Q", "", [{"closed": "COMPLETED"}],
+     None, None),
     ("no-category", RUN + ALSO + ["--status", "odd"], OK, 1, "QQ", "", None, None, "did not say whether"),
     ("closed-issue", SET + ALSO, {"call.1.json": resolve(state="CLOSED")}, 1, "Q", "", None, None, "is closed"),
     ("closed-since", SET + ALSO, dict(OK, **{"call.2.json": statuses(state="CLOSED")}), 1, "QQ", "", None, None,
@@ -2005,7 +2038,7 @@ SETSTATUS_PY
   ss_got="$(python3 "$ss_tmp/setstatus.py" "$ss_tmp" 2>&1)"
   rm -rf "$ss_tmp"
   if [[ "$ss_got" == ok ]]; then
-    pass "status set   only an open status is set, on an open issue, and only --status reads statuses"
+    pass "status set   only an open status is set, a closing one names its close, and a close reports the status"
   else
     fail "status set   gh_tasks_update.sh --status misbehaved: $ss_got"
   fi

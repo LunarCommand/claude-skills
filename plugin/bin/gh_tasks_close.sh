@@ -34,6 +34,10 @@ the issue number came from anywhere but the user.
 An already-closed task is refused rather than closed again, which would rewrite
 the reason someone else had already settled on.
 
+GitHub gives a closed issue the status matching its reason: Done, Not planned
+or Duplicate. The output reports the issue's status before and after, and a
+status that could not be read is a warning, never a failed close.
+
 This writes nothing to the task's board fields. GitHub's "Item closed"
 workflow, on by default, sets Status when an issue closes. On a board without
 it, a field that tracks state wants setting with gh_tasks_update.sh, which this
@@ -226,6 +230,23 @@ if [[ -n "$DUP" ]]; then
   fi
 fi
 
+# Prints the issue's own status name as JSON, null when it has none. Issue
+# statuses are a preview feature, so a caller treats a failed read as a gap in
+# the report rather than as a failed close.
+status_now() {
+  gh_tasks_api -f owner="${REPO%%/*}" -f name="${REPO#*/}" -F num="$ISSUE" \
+    -f query='query($owner: String!, $name: String!, $num: Int!) {
+      repository(owner: $owner, name: $name) { issue(number: $num) { status { name } } }
+    }' --jq '.data.repository.issue.status.name | tojson' 2>/dev/null
+}
+
+ST_FROM=null
+ST_FROM_OK=0
+if [[ "$DRY" -eq 0 ]]; then
+  ST_FROM="$(status_now)" && ST_FROM_OK=1 || ST_FROM=null
+  [[ -n "$ST_FROM" ]] || ST_FROM=null
+fi
+
 # A note that posted before a failed close has still changed the task, so what
 # landed is reported rather than left for the user to find.
 APPLIED=""
@@ -287,6 +308,14 @@ else
   # visible here rather than only on the board days later.
   [[ -z "$NEW_REASON" || "$NEW_REASON" == "$STATE_REASON" ]] \
     || add_warning "asked to close as $STATE_REASON but GitHub recorded $NEW_REASON"
+  if ST_TO="$(status_now)"; then
+    [[ -n "$ST_TO" ]] || ST_TO=null
+    record "{\"issueStatus\": {\"from\": $ST_FROM, \"to\": $ST_TO}}"
+    [[ "$ST_FROM_OK" -eq 1 ]] \
+      || add_warning "could not read #$ISSUE's issue status before the close, so its \"from\" is null"
+  else
+    add_warning "could not read #$ISSUE's issue status after the close, so it is not reported"
+  fi
 fi
 
 printf '{\n'
