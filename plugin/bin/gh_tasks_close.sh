@@ -39,11 +39,12 @@ or Duplicate. The output reports the issue's status before and after, and a
 status that could not be read is a warning, never a failed close.
 
 This writes nothing to the task's board fields itself. GitHub's "Item closed"
-workflow, on by default, sets Status when an issue closes. On a PUBLIC board
-that value is world-readable, so a close there needs --public-ok unless the
-workflow is listed as off. On a board without the workflow, a field that
-tracks state wants setting with gh_tasks_update.sh, which this does not guess
-at.
+workflow, on by default, sets Status when an issue closes, on every board
+holding it. On a PUBLIC board that value is world-readable, so a close needs
+--public-ok when any public board holding the task has the workflow on, or
+does not show that it is off. A task on more boards than were read needs it
+too. On a board without the workflow, a field that tracks state wants setting
+with gh_tasks_update.sh, which this does not guess at.
 USAGE
 }
 
@@ -195,28 +196,12 @@ B_URL="$(gh_tasks_resolved "$RESOLVED" BOARDURL)"
 I_URL="$(gh_tasks_resolved "$RESOLVED" ISSUEURL)"
 I_TITLE="$(gh_tasks_resolved "$RESOLVED" ISSUETITLE)"
 B_PUBLIC="$(gh_tasks_resolved "$RESOLVED" BOARDPUBLIC)"
-
-# GitHub's "Item closed" workflow sets the item's Status when its issue closes,
-# so on a public board a close writes a world-readable field.
-ITEM_CLOSED=false
-[[ -n "$ITEM_ID" && "$B_PUBLIC" == true && "$STATE" == OPEN ]] \
-  && ITEM_CLOSED="$(gh_tasks_board_workflow "$LOGIN" "$NUMBER" "item closed")"
-CLOSE_CAUSE=""
-case "$ITEM_CLOSED" in
-  (true)       CLOSE_CAUSE="Closing #$ISSUE sets its Status on board $NUMBER: the board's Item closed workflow is on." ;;
-  (unknown)    CLOSE_CAUSE="Closing #$ISSUE may set its Status on board $NUMBER: its workflow list does not show whether Item closed is on." ;;
-  (unreadable) CLOSE_CAUSE="Closing #$ISSUE may set its Status on board $NUMBER: its workflows could not be read, so whether Item closed is on is unknown; a retry may settle it." ;;
-esac
-FIELD_WRITE=0
-[[ "$ITEM_CLOSED" != false ]] && FIELD_WRITE=1
-gh_tasks_write_guard "$DECLARED" "$VIS" "$REPO" "$B_PUBLIC" 1 "$FIELD_WRITE" "$PUBLIC_OK" \
-  "board $NUMBER under $LOGIN" "$CLOSE_CAUSE"
-
-if [[ "$STATE" == "CLOSED" ]]; then
-  echo "Error: issue #$ISSUE is already closed, so nothing was changed." >&2
-  echo "  Its reason is whatever it was closed with; this cannot rewrite it." >&2
-  exit 1
-fi
+PROJECT_ID="$(gh_tasks_resolved "$RESOLVED" PROJECT)"
+ITEMS_TOTAL="$(gh_tasks_resolved "$RESOLVED" ITEMSTOTAL)"
+BOARD_ITEMS="$(printf '%s\n' "$RESOLVED" | awk -F'\t' '$1 == "BOARDITEM"')"
+ITEMS_READ="$(printf '%s' "$BOARD_ITEMS" | awk 'END { print NR }')"
+ITEMS_CUT=0
+[[ "${ITEMS_TOTAL:-0}" -gt "$ITEMS_READ" ]] && ITEMS_CUT=1
 
 WARNINGS=""
 add_warning() {
@@ -225,12 +210,72 @@ add_warning() {
 }
 
 [[ "$VIS" == "INTERNAL" ]] && add_warning "$REPO is INTERNAL, so this task is visible to everyone in the enterprise"
-[[ -z "$ITEM_ID" ]] && add_warning "issue #$ISSUE is not on board $NUMBER under $LOGIN, so closing it changes no board item"
-case "$ITEM_CLOSED" in
-  (true)       add_warning "board $NUMBER is PUBLIC and its Item closed workflow is on, so this close sets #$ISSUE's Status where anyone can read it" ;;
-  (unknown)    add_warning "board $NUMBER is PUBLIC and its workflow list does not show whether Item closed is on, so this close may set #$ISSUE's Status where anyone can read it" ;;
-  (unreadable) add_warning "board $NUMBER is PUBLIC and its workflows could not be read, so this close may set #$ISSUE's Status where anyone can read it" ;;
-esac
+if [[ -z "$ITEM_ID" && "$ITEMS_CUT" -eq 1 ]]; then
+  add_warning "issue #$ISSUE was not among the first $ITEMS_READ of its $ITEMS_TOTAL board items, so whether it is on board $NUMBER under $LOGIN is unknown"
+elif [[ -z "$ITEM_ID" ]]; then
+  add_warning "issue #$ISSUE is not on board $NUMBER under $LOGIN, so closing it changes no item there"
+fi
+
+# GitHub's "Item closed" workflow sets an item's Status when its issue closes,
+# on every board holding the issue, so a close writes a world-readable field on
+# each public board where the workflow is on. Each such board adds a line said
+# ahead of a refusal, and a warning for when --public-ok lets the close through.
+FIELD_WRITE=0
+G_BOARD="board $NUMBER under $LOGIN"
+CLOSE_CAUSE=""
+item_closed_on() {
+  local label="board $2 under $1" answer line
+  # stdin is the board list the caller loops over.
+  answer="$(gh_tasks_board_workflow "$1" "$2" "item closed" </dev/null)"
+  [[ "$answer" == false ]] && return 0
+  case "$answer" in
+    (true)
+      line="Closing #$ISSUE sets its Status on $label: that board's Item closed workflow is on."
+      add_warning "$label is PUBLIC and its Item closed workflow is on, so this close sets #$ISSUE's Status there, where anyone can read it" ;;
+    (unknown)
+      line="Closing #$ISSUE may set its Status on $label: its workflow list does not show whether Item closed is on."
+      add_warning "$label is PUBLIC and its workflow list does not show whether Item closed is on, so this close may set #$ISSUE's Status there, where anyone can read it" ;;
+    (*)
+      line="Closing #$ISSUE may set its Status on $label: its workflows could not be read, so whether Item closed is on is unknown; a retry may settle it."
+      add_warning "$label is PUBLIC and its workflows could not be read, so this close may set #$ISSUE's Status there, where anyone can read it" ;;
+  esac
+  [[ "$FIELD_WRITE" -eq 1 ]] || G_BOARD="$label"
+  FIELD_WRITE=1
+  [[ -n "$CLOSE_CAUSE" ]] && CLOSE_CAUSE="$CLOSE_CAUSE"$'\n'
+  CLOSE_CAUSE="$CLOSE_CAUSE$line"
+}
+if [[ "$STATE" == OPEN ]]; then
+  # An item past the ones read may be this board's, so a list cut short counts
+  # as the issue being on it.
+  if [[ "$B_PUBLIC" == true ]] && { [[ -n "$ITEM_ID" ]] || [[ "$ITEMS_CUT" -eq 1 ]]; }; then
+    item_closed_on "$LOGIN" "$NUMBER"
+  fi
+  while IFS=$'\t' read -r _ pid pub num owner; do
+    [[ -n "$pid" && "$pid" != "$PROJECT_ID" && "$pub" == true ]] || continue
+    item_closed_on "$owner" "$num"
+  done <<<"$BOARD_ITEMS"
+fi
+G_PUBLIC="$B_PUBLIC"
+[[ "$FIELD_WRITE" -eq 1 ]] && G_PUBLIC=true
+gh_tasks_write_guard "$DECLARED" "$VIS" "$REPO" "$G_PUBLIC" 1 "$FIELD_WRITE" "$PUBLIC_OK" \
+  "$G_BOARD" "$CLOSE_CAUSE"
+
+# The boards past the ones read could include a public one, and a list cut
+# short never counts as showing none.
+if [[ "$STATE" == OPEN && "$ITEMS_CUT" -eq 1 ]]; then
+  if [[ "$PUBLIC_OK" != 1 ]]; then
+    echo "Refusing to write: #$ISSUE is on $ITEMS_TOTAL boards and only $ITEMS_READ were read, so closing it may set its Status on a PUBLIC one through its Item closed workflow." >&2
+    echo "  Pass --public-ok to close it anyway." >&2
+    exit 78
+  fi
+  add_warning "#$ISSUE is on $ITEMS_TOTAL boards and only $ITEMS_READ were read, so this close may set its Status on a PUBLIC one"
+fi
+
+if [[ "$STATE" == "CLOSED" ]]; then
+  echo "Error: issue #$ISSUE is already closed, so nothing was changed." >&2
+  echo "  Its reason is whatever it was closed with; this cannot rewrite it." >&2
+  exit 1
+fi
 
 DUP_ID=""
 if [[ -n "$DUP" ]]; then

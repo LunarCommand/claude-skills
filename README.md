@@ -289,11 +289,12 @@ judged by the board instead. A move has no such flag, since reordering
 publishes nothing. A change to board fields alone needs it only when the board
 itself is public, or when it sets Status on an open issue and the board's
 Auto-close workflow is on, or the script cannot tell whether it is, since that
-workflow closes the issue. Adding a task with fields on a public board needs it
-too. So does closing a task on a public board whose "Item closed" workflow is
-on, or might be, since that workflow sets the task's Status there. All five
-writers take `--dry-run`, which resolves every name and value and prints what it
-would send without sending it.
+workflow closes the issue. Adding a task to a public board needs it too when the
+add writes a field there: one set with `--field`, or the Status the board's
+"Item added to project" workflow sets. So does closing a task held by any public
+board whose "Item closed" workflow is on, or might be, since that workflow sets
+the task's Status there. All five writers take `--dry-run`, which resolves every
+name and value and prints what it would send without sending it.
 
 A task's status is its issue's own status, which GitHub keeps apart from any
 board's Status field, and both readers report it. `--status` sets it to one that

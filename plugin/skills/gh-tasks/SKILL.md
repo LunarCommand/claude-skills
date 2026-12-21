@@ -193,10 +193,11 @@ user wants the task started somewhere else, run
 On a board with Auto-close on, `--field "Status=..."` can close the new task as
 soon as it is set, with no reason given. Dry-run first. When the output says the
 new task can be closed and the value may be the done value, treat it as a
-close: say so and wait. Creating the task without that Status and then closing
-it with `gh_tasks_close.sh` lands a note saying why. When the board closes it
-within the few seconds the script waits, a warning says so and `state` reads
-`CLOSED`.
+close: say so and wait. Once the user agrees, create the task without that
+Status, then close it with `gh_tasks_close.sh` and a note, so the reason lands
+in its history. When the board closes a new task within the few seconds the
+script waits, a warning says so and `state` reads `CLOSED`; `state` is null
+when it could not be read.
 
 **Closing is the one write with no undo.** `gh_tasks_close.sh` posts the note
 first and then closes, so the reason lands in the task's history rather than
@@ -212,11 +213,14 @@ close. So "mark task 7 done" or "set it to not planned" is a close: propose the
 reason and the note, wait, and close with `gh_tasks_close.sh`.
 
 Closing writes nothing to the board itself. GitHub's "Item closed" workflow,
-on by default, sets Status when an issue closes. On a public board that value
-is world-readable, so a close there needs `--public-ok` unless the board lists
-Item closed as off, and a line ahead of the refusal says why. On a board without
-the workflow, a field that tracks state wants setting with `gh_tasks_update.sh`,
-which the close does not guess at.
+on by default, sets Status when an issue closes, on every board holding the
+issue. On a public board that value is world-readable, so a close needs
+`--public-ok` when any public board holding the task has the workflow on, or
+does not show that it is off, and a line ahead of the refusal names each one.
+A task on more boards than the script reads needs it too, since the boards it
+did not read may include a public one. On a board without the workflow, a field
+that tracks state wants setting with `gh_tasks_update.sh`, which the close does
+not guess at.
 
 **On a board with Auto-close on, setting Status to its done value is a close
 too.** It closes the issue with no note and no reason given. The script cannot
@@ -292,8 +296,11 @@ same call, or a title, milestone or `--status` that differs from the one the
 issue has, and the repository's rule applies again.
 
 `gh_tasks_add.sh` follows both rules at once. The new issue follows its
-repository, and any field it sets follows the board, so either one being public
-needs `--public-ok`.
+repository, so a public repository needs `--public-ok`. A field the add writes
+follows the board, so a public board needs it too when the add sets a field
+with `--field`, or when the board's "Item added to project" workflow, which
+sets Status on every new item, is on or does not show that it is off. Placing a
+task on a public board with no field written needs nothing.
 
 One exception covers Status. GitHub's built-in "Auto-close issue" workflow, on
 by default for a new board, closes the issue when its Status reaches the
@@ -302,8 +309,9 @@ a Status change on an open issue counts as writing to the issue and follows the
 repository's rule. The output says the change can close the task, in a warning
 or ahead of a refusal. When the board closes it within the
 few seconds the script waits, a second warning says so and `state` reads
-`CLOSED`. A close that comes later goes unseen. `gh_tasks_add.sh` setting Status
-on a new task warns and waits the same way.
+`CLOSED`, or null when the state could not be read afterwards. A close that
+comes later goes unseen. `gh_tasks_add.sh` setting Status on a new task warns
+and waits the same way.
 
 Exit 78 also covers a declared visibility that disagrees with the real one —
 `~/.claude/gh-tasks.conf` says private where GitHub says public, or the reverse.

@@ -94,16 +94,25 @@ This project follows [Keep a Changelog](https://keepachangelog.com/) loosely and
   with the note first.
 - **Adding a task judges its fields by the board.** `gh_tasks_add.sh` asked for
   `--public-ok` only for a public repository, so the fields it set on a private
-  repository's task on a public board became world-readable unasked. Fields on
-  a public board now need it too. Setting Status on a board whose Auto-close
-  workflow is on, or might be, warns that the new task can be closed, waits a
-  few seconds, and reports the task's `state`. (#88)
+  repository's task on a public board became world-readable unasked. A field
+  written on a public board now needs it too, whether set with `--field` or by
+  the board's "Item added to project" workflow. Setting Status on a board whose
+  Auto-close workflow is on, or might be, warns that the new task can be
+  closed, waits a few seconds, and reports the task's `state`, which is null
+  when it could not be read. A run that stops after the task exists, from a
+  failed field write or an interrupt, names the task and says whether the
+  board may still close it. (#88)
 - **Closing a task on a public board asks for `--public-ok`.** GitHub's "Item
   closed" workflow, on by default, sets an item's Status when its issue closes,
-  so a close on a public board changed a world-readable field with no
-  `--public-ok`. When the issue is on a public board and that workflow is on,
-  or the script cannot tell, the close now needs it, and a line ahead of the
-  refusal says why. (#88)
+  on every board holding the issue, so a close changed a world-readable field
+  on any public one with no `--public-ok`. The close now needs it when any
+  public board holding the task has that workflow on, or the script cannot
+  tell, and a line ahead of the refusal names each board. A task on more
+  boards than the script reads needs it too. (#88)
+- **`gh_tasks_update.sh` reports an unread state as null.** After a Status
+  change on a board that may close the task, a failed last read of the issue's
+  state left `state` reading `OPEN` beside a warning that it was unknown. It
+  now reads null.
 - **A misspelled field value no longer leaves an update half done.**
   `gh_tasks_update.sh` checked each field's value just before writing it, so a
   bad value after a good one stopped with the first already written and nothing

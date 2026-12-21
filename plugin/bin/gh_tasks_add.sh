@@ -38,12 +38,16 @@ reports the task that was already created.
 
 New tasks land at the end of the board's order.
 
-The issue is as public as its repository, and the fields set on it are as
-public as the board, so either one being PUBLIC needs --public-ok.
+A PUBLIC repository needs --public-ok, since the issue is as public as its
+repository. A PUBLIC board needs it when the add writes a field there: one
+given with --field, or the Status the board's "Item added to project" workflow
+sets when it is on, or when the script cannot tell. Placing the task on a
+public board with no field written needs nothing.
 
 Setting Status on a board whose Auto-close workflow is on can close the new
 task as soon as it is set. That is warned about, and the script then waits up
-to five seconds and reports the task's state.
+to five seconds and reports the task's state, which is null when it could not
+be read.
 USAGE
 }
 
@@ -66,8 +70,10 @@ else
 fi
 gh_tasks_preflight
 trap 'gh_tasks_cleanup' EXIT
-trap 'gh_tasks_cleanup; exit 130' INT
-trap 'gh_tasks_cleanup; exit 143' TERM
+# report_partial exists once the issue does, so an interrupt after that point
+# still names the task it created.
+trap 'declare -F report_partial >/dev/null && report_partial; gh_tasks_cleanup; exit 130' INT
+trap 'declare -F report_partial >/dev/null && report_partial; gh_tasks_cleanup; exit 143' TERM
 
 TITLE=""
 BODY=""
@@ -190,6 +196,7 @@ add_warning() {
 # not have, or a label the repository does not carry, then refuses while there
 # is still no issue to delete.
 STATUS_SET=0
+P_STATUS=()
 P_FID=()
 P_KIND=()
 P_NAME=()
@@ -205,7 +212,10 @@ for spec in ${SETS[@]+"${SETS[@]}"}; do
     "$REPO" "$LOGIN" "$NUMBER" "$SOURCE"
   # GitHub will not rename a board's built-in Status field, and no other field
   # may take the name in any case, so the name finds the field Auto-close watches.
-  [[ "$(printf '%s' "$CANON" | tr '[:upper:]' '[:lower:]')" == status ]] && STATUS_SET=1
+  IS_STATUS=0
+  [[ "$(printf '%s' "$CANON" | tr '[:upper:]' '[:lower:]')" == status ]] && IS_STATUS=1
+  [[ "$IS_STATUS" -eq 1 ]] && STATUS_SET=1
+  P_STATUS+=("$IS_STATUS")
   P_FID+=("$FID")
   P_KIND+=("$KIND")
   P_NAME+=("$CANON")
@@ -230,8 +240,26 @@ case "$AUTOCLOSE" in
 esac
 FIELD_WRITE=0
 [[ ${#P_FID[@]} -gt 0 ]] && FIELD_WRITE=1
+# GitHub's "Item added to project" workflow sets Status on a new item, so on a
+# public board an add with no --field can still write a world-readable field.
+ITEM_ADDED=false
+[[ "$FIELD_WRITE" -eq 0 && "$B_PUBLIC" == true ]] \
+  && ITEM_ADDED="$(gh_tasks_board_workflow "$LOGIN" "$NUMBER" "item added to project")"
+ADDED_LINE=""
+case "$ITEM_ADDED" in
+  (true)
+    ADDED_LINE="Adding the task sets its Status on board $NUMBER: the board's Item added to project workflow is on."
+    add_warning "board $NUMBER is PUBLIC and its Item added to project workflow is on, so adding this task sets its Status where anyone can read it" ;;
+  (unknown)
+    ADDED_LINE="Adding the task may set its Status on board $NUMBER: its workflow list does not show whether Item added to project is on."
+    add_warning "board $NUMBER is PUBLIC and its workflow list does not show whether Item added to project is on, so adding this task may set its Status where anyone can read it" ;;
+  (unreadable)
+    ADDED_LINE="Adding the task may set its Status on board $NUMBER: its workflows could not be read, so whether Item added to project is on is unknown; a retry may settle it."
+    add_warning "board $NUMBER is PUBLIC and its workflows could not be read, so adding this task may set its Status where anyone can read it" ;;
+esac
+[[ "$ITEM_ADDED" != false ]] && FIELD_WRITE=1
 gh_tasks_write_guard "$DECLARED" "$VIS" "$REPO" "$B_PUBLIC" 1 "$FIELD_WRITE" "$PUBLIC_OK" \
-  "board $NUMBER under $LOGIN" "$CLOSE_LINE"
+  "board $NUMBER under $LOGIN" "${CLOSE_LINE:-$ADDED_LINE}"
 
 L_ARGS=()
 L_NAMES=""
@@ -338,6 +366,23 @@ report_created() {
   local bare="${NEW_URL%\"}"
   echo "Task #$NEW_NUM was created: ${bare#\"}" >&2
 }
+# The board can close the task with no note once its Status is set, so a run
+# that stops after that says so.
+STATUS_SENT=0
+STATUS_PENDING=0
+autoclose_note() {
+  [[ "$AUTOCLOSE" != false ]] || return 0
+  if [[ "$STATUS_SENT" -eq 1 ]]; then
+    echo "  The board's Status field was set, so board $NUMBER's Auto-close workflow may still close #$NEW_NUM." >&2
+  elif [[ "$STATUS_PENDING" -eq 1 ]]; then
+    echo "  The board's Status field may have been set, so board $NUMBER's Auto-close workflow may close #$NEW_NUM." >&2
+  fi
+}
+report_partial() {
+  report_created
+  echo "  It stopped before finishing. Fields set: ${APPLIED:-none}." >&2
+  autoclose_note
+}
 
 # projectV2Ids above does place the issue on the board, but the created issue's
 # own projectItems come back empty in that same response, so the item ID has to
@@ -396,27 +441,34 @@ APPLIED=""
 if [[ -n "$ITEM_ID" && "${#P_FID[@]}" -gt 0 ]]; then
   for ((i = 0; i < ${#P_FID[@]}; i++)); do
     STATUS=0
+    [[ "${P_STATUS[$i]}" -eq 1 ]] && STATUS_PENDING=1
     OUT="$(gh_tasks_field_write "$PROJECT_ID" "$ITEM_ID" "${P_FID[$i]}" "${P_KIND[$i]}" "${P_VID[$i]}")" || STATUS=$?
     if [[ "$STATUS" -ne 0 ]] || [[ -z "$OUT" ]]; then
       report_created
       echo "  Setting '${P_NAME[$i]}' failed. Fields set before it: ${APPLIED:-none}." >&2
+      autoclose_note
       [[ "$STATUS" -ne 0 ]] || STATUS=1
       exit "$STATUS"
+    fi
+    if [[ "${P_STATUS[$i]}" -eq 1 ]]; then
+      STATUS_SENT=1
+      STATUS_PENDING=0
     fi
     [[ -n "$APPLIED" ]] && APPLIED="$APPLIED, "
     APPLIED="$APPLIED${P_NAME[$i]}"
   done
 fi
 
-NEW_STATE=OPEN
+NEW_STATE='"OPEN"'
 if [[ "$STATUS_SET" -eq 1 && "$AUTOCLOSE" != false ]]; then
   NOW="$(gh_tasks_await_close "$REPO" "$NEW_NUM")"
   if [[ "$NOW" == CLOSED ]]; then
-    NEW_STATE=CLOSED
+    NEW_STATE='"CLOSED"'
     add_warning "#$NEW_NUM is now CLOSED, most likely by board $NUMBER's Auto-close workflow answering its Status; no note says why"
   elif [[ -z "$NOW" ]]; then
+    NEW_STATE=null
     add_warning "could not read #$NEW_NUM's state after its fields were set, so whether the board closed it is unknown"
   fi
 fi
 
-emit "$NEW_NUM" "${NEW_URL:-null}" "$([[ -n "$ITEM_ID" ]] && echo true || echo false)" "\"$NEW_STATE\""
+emit "$NEW_NUM" "${NEW_URL:-null}" "$([[ -n "$ITEM_ID" ]] && echo true || echo false)" "$NEW_STATE"

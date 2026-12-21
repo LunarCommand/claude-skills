@@ -552,7 +552,15 @@ GH_TASKS_RESOLVE_QUERY='query($login: String!, $num: Int!, $owner: String!, $nam
       parent { number }
       projectItems(first: 20) {
         totalCount
-        nodes { id project { id number } }
+        nodes {
+          id
+          project {
+            id
+            number
+            public
+            owner { ... on Organization { login } ... on User { login } }
+          }
+        }
       }
     }
   }
@@ -590,7 +598,9 @@ GH_TASKS_RESOLVE_JQ='
     "ISSUEURL\t\($r.issue.url | tojson)",
     "ISSUETITLE\t\($r.issue.title | tojson)",
     (($r.issue.projectItems.nodes // [])[]
-      | select(.project.id == ($p.id // "")) | "ITEM\t\(.id)")
+      | select(.project.id == ($p.id // "")) | "ITEM\t\(.id)"),
+    (($r.issue.projectItems.nodes // [])[] | .project
+      | "BOARDITEM\t\(.id)\t\(.public // false)\t\(.number)\t\(.owner.login // "")")
   end)'
 
 # A GraphQL String! variable is passed with -f, never -F: -F parses what looks

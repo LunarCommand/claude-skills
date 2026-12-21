@@ -461,13 +461,14 @@ scan is a regex over idioms rather than a parser — so the CI macOS job is the
 only thing that sees it, and it sees it as a syntax error in a file that is
 fine everywhere else.
 
-The same scan misreads a **comment inside a `$( )`**. It does not know about
-comments, so an apostrophe in one, as in `# the pick's newline`, opens a quoted
-string, and so does an unpaired `"`, while an unpaired paren moves the end of
-the substitution. The syntax error then surfaces wherever the misread quoting
+The same scan misreads a **comment inside a `$( )`**, and inside a `<( )` or
+`>( )`, which bash 3.2 reads the same way. It does not know about comments, so
+an apostrophe in one, as in `# the pick's newline`, opens a quoted string, and
+so does an unpaired `"`, while an unpaired paren moves the end of the
+substitution. The syntax error then surfaces wherever the misread quoting
 finally breaks, often hundreds of lines below the comment. This one is caught
-locally: `validate.sh`'s "comsub notes" check reads every comment inside a
-`$( )` the way bash 3.2 does.
+locally: `validate.sh`'s "comsub notes" check reads every comment inside one
+the way bash 3.2 does.
 
 shellcheck blocks at `warning` severity and the scripts are clean at that level,
 so keep them there. `SHELLCHECK_SEVERITY=error` exists to stage a noisy new
