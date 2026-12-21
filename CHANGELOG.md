@@ -92,7 +92,28 @@ This project follows [Keep a Changelog](https://keepachangelog.com/) loosely and
   seconds. The skill dry-runs a Status change to what may be the done value
   first and treats one that can close as a close: propose it, wait, and close
   with the note first.
-  `gh_tasks_add.sh` setting Status on a new task is not covered yet (#88).
+- **Adding a task judges its fields by the board.** `gh_tasks_add.sh` asked for
+  `--public-ok` only for a public repository, so the fields it set on a private
+  repository's task on a public board became world-readable unasked. A field
+  written on a public board now needs it too, whether set with `--field` or by
+  the board's "Item added to project" workflow when it is on, or might be.
+  Setting Status on a board whose Auto-close workflow is on, or might be, warns
+  that the new task can be closed, waits a few seconds, and reports the task's
+  `state`, which is null when it could not be read. A run that stops once the
+  create is sent, from a failed field write or an interrupt, names the task,
+  or says one may have been created, and says whether the board may still
+  close it. (#88)
+- **Closing a task on a public board asks for `--public-ok`.** GitHub's "Item
+  closed" workflow, on by default, sets an item's Status when its issue closes,
+  on every board holding the issue, so a close changed a world-readable field
+  on any public one with no `--public-ok`. The close now needs it when any
+  public board holding the task has that workflow on, or the script cannot
+  tell, and a line ahead of the refusal names each board. A task on more
+  boards than the script reads needs it too. (#88)
+- **`gh_tasks_update.sh` reports an unread state as null.** After a Status
+  change on a board that may close the task, a failed last read of the issue's
+  state left `state` reading `OPEN` beside a warning that it was unknown. It
+  now reads null.
 - **A misspelled field value no longer leaves an update half done.**
   `gh_tasks_update.sh` checked each field's value just before writing it, so a
   bad value after a good one stopped with the first already written and nothing
