@@ -232,6 +232,222 @@ shopt -u nullglob
   printf '%s\n' "$gnuisms" | sed 's/^/        /'
 }
 
+# bash 3.2 finds the end of a $( ) by matching quotes and parens without knowing
+# about comments, so a comment there holding an unpaired quote or paren is read
+# as code, and the syntax error surfaces wherever the misread quoting breaks,
+# often hundreds of lines below. Only the macOS job runs bash 3.2, so this scan
+# reads every comment inside a $( ) the way bash 3.2 does. The canary must have
+# lines 2, 15, 19 and 23 flagged and no others; 23 sits after a here-string,
+# which a scan taking it for a heredoc never reaches. A file that ends inside a
+# string or a heredoc must be reported as misread, since it can hide a hit.
+cs_tmp=$(mktemp -d "${TMPDIR:-/tmp}/validate-comsub.XXXXXX") \
+  || { echo "validate.sh: cannot create a temporary directory under ${TMPDIR:-/tmp}" >&2; exit 1; }
+cat > "$cs_tmp/scan.py" <<'COMSUB_PY'
+import sys
+
+# Prints each comment inside a $( ) whose quotes or parens bash 3.2 would leave
+# unpaired.
+
+
+def unpaired(text):
+    q, depth, i = None, 0, 0
+    while i < len(text):
+        c = text[i]
+        if q == "'":
+            if c == "'":
+                q = None
+        elif c == "\\":
+            i += 1
+        elif q:
+            if c == q:
+                q = None
+        elif c in "'\"`":
+            q = c
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+        i += 1
+    return q is not None or depth != 0
+
+
+def scan(path):
+    src = open(path, encoding="utf-8", errors="replace").read()
+    n, i, line = len(src), 0, 1
+    stack, depth = ["top"], [0]
+    heredocs, hits, lost = [], [], None
+
+    def skip_to(j):
+        nonlocal i, line
+        line += src.count("\n", i, j)
+        i = j
+
+    while i < n:
+        c, ctx = src[i], stack[-1]
+        if c == "\n":
+            line += 1
+            i += 1
+            for delim, strip in heredocs:
+                found = False
+                while i < n and not found:
+                    j = src.find("\n", i)
+                    j = n if j < 0 else j
+                    body = src[i:j]
+                    i, line = j + 1, line + 1
+                    found = (body.lstrip("\t") if strip else body) == delim
+                lost = lost or (None if found else "a heredoc")
+            heredocs = []
+            continue
+        if c == "\\":
+            skip_to(min(i + 2, n))
+            continue
+        if ctx == "bq":
+            if c == "`":
+                stack.pop(); depth.pop()
+            i += 1
+            continue
+        if src.startswith("$((", i):
+            stack.append("arith"); depth.append(0)
+            i += 3
+            continue
+        if src.startswith("$(", i):
+            stack.append("sub"); depth.append(0)
+            i += 2
+            continue
+        if src.startswith("${", i):
+            stack.append("param"); depth.append(0)
+            i += 2
+            continue
+        if c == "`":
+            stack.append("bq"); depth.append(0)
+            i += 1
+            continue
+        if ctx == "dq":
+            if c == '"':
+                stack.pop(); depth.pop()
+            i += 1
+            continue
+        if ctx == "arith":
+            if c == "(":
+                depth[-1] += 1
+            elif c == ")":
+                if depth[-1]:
+                    depth[-1] -= 1
+                else:
+                    stack.pop(); depth.pop()
+                    i += 1
+            i += 1
+            continue
+        if c == "'":
+            ansi = i > 0 and src[i - 1] == "$"
+            j = i + 1
+            while j < n and src[j] != "'":
+                j += 2 if (ansi and src[j] == "\\") else 1
+            skip_to(min(j + 1, n))
+            continue
+        if c == '"':
+            stack.append("dq"); depth.append(0)
+            i += 1
+            continue
+        if ctx == "param":
+            if c == "}":
+                stack.pop(); depth.pop()
+            i += 1
+            continue
+        # ctx is top or sub: shell code, where a comment can start
+        if c == "#" and (i == 0 or src[i - 1] in " \t\n;&|("):
+            j = src.find("\n", i)
+            j = n if j < 0 else j
+            if ctx == "sub" and unpaired(src[i:j]):
+                hits.append("%s:%d: %s" % (path, line, src[i:j].strip()))
+            i = j
+            continue
+        if src.startswith("<<<", i):
+            i += 3
+            continue
+        if src.startswith("<<", i):
+            j = i + 2
+            strip = j < n and src[j] == "-"
+            j += 1 if strip else 0
+            while j < n and src[j] in " \t":
+                j += 1
+            k = j
+            while k < n and src[k] not in " \t\n;&|()<>":
+                k += 1
+            word = src[j:k].replace("'", "").replace('"', "").replace("\\", "")
+            if word:
+                heredocs.append((word, strip))
+            i = k
+            continue
+        if ctx == "sub":
+            if c == "(":
+                depth[-1] += 1
+            elif c == ")":
+                if depth[-1]:
+                    depth[-1] -= 1
+                else:
+                    stack.pop(); depth.pop()
+        i += 1
+    # A file that ends inside a string or a substitution was misread somewhere,
+    # and a misread file can hide a hit, so it is reported too.
+    if stack != ["top"] or heredocs or lost:
+        hits.append("%s: the scan ended inside %s, so it misread this file" % (path, lost or stack[-1]))
+    return hits
+
+
+for p in sys.argv[1:]:
+    for h in scan(p):
+        print(h)
+COMSUB_PY
+cat > "$cs_tmp/canary.sh" <<'COMSUB_CANARY'
+a="$(
+  # it's here
+  echo x
+)"
+b="$(
+  # a balanced 'quote' and (paren)
+  echo y
+)"
+# it's outside, where a comment is read as one
+c="$(cat <<'EOF'
+# it's in a heredoc
+EOF
+)"
+d="$(echo "$(
+  # an open ( paren
+  echo z
+)")"
+e="$(echo hi)" # it's after the substitution closed
+f="$(echo hi # a "quote" left open: "
+)"
+g="$(grep -c x <<<"$a")"
+h="$(
+  # it's after a here-string
+  echo y
+)"
+COMSUB_CANARY
+printf 'x="never closed\n' > "$cs_tmp/misread.sh"
+printf 'cat <<END\nnever ended\n' > "$cs_tmp/misread-heredoc.sh"
+shopt -s nullglob
+cs_out="$(python3 "$cs_tmp/scan.py" "$cs_tmp/canary.sh" "$cs_tmp/misread.sh" "$cs_tmp/misread-heredoc.sh" \
+  plugin/bin/*.sh plugin/bin/lib/*.sh scripts/*.sh .githooks/* 2>&1)"
+shopt -u nullglob
+cs_canary="$(printf '%s\n' "$cs_out" | grep -F "$cs_tmp/canary.sh:" | cut -d: -f2 | paste -sd' ' -)"
+cs_raw="$(printf '%s\n' "$cs_out" | grep -vF "$cs_tmp/" || true)"
+rm -rf "$cs_tmp"
+if [[ "$cs_canary" != "2 15 19 23" ]]; then
+  fail "comsub notes  the canary flagged lines '$cs_canary', want '2 15 19 23', so the scan is not live"
+  printf '%s\n' "$cs_out" | sed 's/^/        /'
+elif ! printf '%s\n' "$cs_out" | grep -qF "misread.sh: the scan ended inside" \
+     || ! printf '%s\n' "$cs_out" | grep -qF "misread-heredoc.sh: the scan ended inside"; then
+  fail "comsub notes  a file ending inside a string or a heredoc was not reported as misread"
+elif [[ -n "$cs_raw" ]]; then
+  fail "comsub notes  bash 3.2 would read these comments inside a command substitution as code:"
+  printf '%s\n' "$cs_raw" | sed 's/^/        /'
+else
+  pass "comsub notes  no comment inside a command substitution leaves a quote or paren open for bash 3.2"
+fi
+
 # --------------------------------------------------------------------------
 section "Workflow JS (Workflow-tool constraints)"
 # --------------------------------------------------------------------------
