@@ -32,6 +32,10 @@ This project follows [Keep a Changelog](https://keepachangelog.com/) loosely and
   closed milestone is set with a warning, and a repository that has a milestone
   named "none" has `--milestone none` refused as ambiguous. The milestone is
   settled before anything is written. (#80)
+- **A task shows its milestone.** `gh_tasks_show.sh` reports `milestone`, the
+  issue's own, as a title or null, beside its labels and assignees. Before, the
+  milestone appeared only as a board's Milestone field, so a reader had to know
+  to look there, and an issue on no board showed none. (#89)
 - **A single-select field can take a new option.** `gh_tasks_field.sh --field
   "Release" --add-option "next release"` adds one, with `--color` and
   `--description` when wanted. Before, a value the board did not have stopped

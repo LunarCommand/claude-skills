@@ -121,10 +121,13 @@ visibility mismatch, or fields that went unread.
 `issueStatus`, `url`,
 `repo`, `visibility`, `repoResolution`, `boardReadComplete`, `author`,
 `createdAt`, `closedAt`,
-`warnings`, `labels`, `assignees`, `parent`, `subIssues` as
+`warnings`, `labels`, `assignees`, `milestone`, `parent`, `subIssues` as
 `{total, read, nodes}`, `body`, `comments` as `{total, read, nodes}`, and
 `boards` — one entry per Project carrying the issue, each with its own `fields`
 and `fieldsUndecoded`.
+
+`milestone` is the issue's own, as a title or null, so it is there for an issue
+on no board. A board's Milestone field shows the same value.
 
 **Comments are read to a limit, 50 by default and 100 at most.** So:
 
