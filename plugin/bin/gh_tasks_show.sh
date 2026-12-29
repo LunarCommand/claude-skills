@@ -180,6 +180,7 @@ QUERY='query($owner: String!, $name: String!, $issue: Int!, $comments: Int!) {
       repository { nameWithOwner visibility }
       labels(first: 20) { totalCount nodes { name } }
       assignees(first: 10) { totalCount nodes { login } }
+      milestone { title }
       parent { number title state }
       subIssues(first: 20) { totalCount nodes { number title state } }
       comments(first: $comments) {
@@ -266,6 +267,7 @@ SHOW_JQ='
       warnings:   $warnings,
       labels:     [($i.labels.nodes // [])[].name],
       assignees:  [($i.assignees.nodes // [])[].login],
+      milestone:  ($i.milestone.title // null),
       parent:     (if $i.parent == null then null else {number: $i.parent.number, title: $i.parent.title, state: $i.parent.state} end),
       subIssues:  {total: ($i.subIssues.totalCount // 0), read: (($i.subIssues.nodes // []) | length),
                    nodes: [($i.subIssues.nodes // [])[] | {number, title, state}]},

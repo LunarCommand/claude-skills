@@ -1936,8 +1936,9 @@ SEND_PY
   fi
 fi
 
-# gh_tasks_board.sh and gh_tasks_show.sh read the issue's own status, against a
-# stub gh that answers each call from a fixture through the script's own --jq.
+# gh_tasks_board.sh and gh_tasks_show.sh read the issue's own status, and
+# gh_tasks_show.sh its milestone, against a stub gh that answers each call from a
+# fixture through the script's own --jq and keeps each query it was sent.
 # The stub drops every status key from its answer when the query does not ask
 # for one, and in a case marked "refuse" it fails any query that does, the way
 # GitHub fails a field its schema lacks. `asked` records, per call, whether the
@@ -1967,6 +1968,7 @@ while [ $# -gt 0 ]; do
 done
 n=$(( $(cat "$d/count" 2>/dev/null || echo 0) + 1 ))
 echo "$n" > "$d/count"
+printf '%s' "$query" > "$d/query.$n"
 case "$query" in
   (*"status {"*) printf '%s' S >> "$d/asked"; asked=1 ;;
   (*) printf '%s' - >> "$d/asked"; asked=0 ;;
@@ -1992,12 +1994,12 @@ os.chmod(os.path.join(stub, "gh"), 0o755)
 STARTED = {"name": "In progress", "category": {"key": "started"}}
 WANT = {"name": "In progress", "category": "started"}
 
-def issue(n, status):
+def issue(n, status, milestone=None):
     return {"number": n, "title": "t%d" % n, "state": "OPEN", "url": "u", "closedAt": None,
             "updatedAt": "2026-01-01T00:00:00Z", "body": "b", "createdAt": "2026-01-01T00:00:00Z",
             "author": {"login": "a"}, "repository": {"nameWithOwner": "o/r", "visibility": "PRIVATE"},
             "labels": {"totalCount": 0, "nodes": []}, "assignees": {"totalCount": 0, "nodes": []},
-            "parent": None, "subIssues": {"totalCount": 0, "nodes": []},
+            "milestone": milestone, "parent": None, "subIssues": {"totalCount": 0, "nodes": []},
             "comments": {"totalCount": 0, "nodes": []}, "projectItems": {"totalCount": 0, "nodes": []},
             "status": status}
 
@@ -2010,8 +2012,10 @@ def page(nums, more=False):
         "items": {"totalCount": 3, "pageInfo": {"hasNextPage": more, "endCursor": "C1" if more else None},
                   "nodes": items}}}}}
 
-def one(status):
-    return {"data": {"repository": {"issue": issue(7, status)}}}
+def one(status, milestone=None):
+    return {"data": {"repository": {"issue": issue(7, status, milestone)}}}
+
+V1 = {"title": "v1"}
 
 BOARD = ["plugin/bin/gh_tasks_board.sh", "--owner", "acme", "--number", "5"]
 SHOW = ["plugin/bin/gh_tasks_show.sh", "7", "--repo", "o/r"]
@@ -2025,12 +2029,14 @@ CASES = [
     ("board-scope", BOARD, {"call.1.scope": ""}, 77, "S", None, False),
     ("board-missing", BOARD, {"call.1.missing": ""}, 44, "S", None, False),
     ("board-later-page", BOARD + ["--all"], {"call.1.json": page([1, 2], True), "call.2.fail": ""}, 1, "SS", None, False),
-    ("show", SHOW, {"call.1.json": one(STARTED)}, 0, "S", [WANT], False),
+    ("show", SHOW, {"call.1.json": one(STARTED, V1)}, 0, "S", [WANT], False),
     ("show-none", SHOW, {"call.1.json": one(None)}, 0, "S", [None], False),
-    ("show-refused", SHOW, {"refuse": "", "call.2.json": one(STARTED)}, 0, "S-", [None], True),
+    ("show-refused", SHOW, {"refuse": "", "call.2.json": one(STARTED, V1)}, 0, "S-", [None], True),
     ("show-scope", SHOW, {"call.1.scope": ""}, 77, "S", None, False),
     ("show-missing", SHOW, {"call.1.missing": ""}, 1, "S", None, False),
 ]
+# The milestone gh_tasks_show.sh reports, for the cases whose output is checked.
+MILESTONE = {"show": "v1", "show-none": None, "show-refused": "v1"}
 
 bad = []
 for name, cmd, files, want_rc, want_asked, want_status, want_note in CASES:
@@ -2065,14 +2071,26 @@ for name, cmd, files, want_rc, want_asked, want_status, want_note in CASES:
     noted = any(NOTE in w for w in out.get("warnings", []))
     if noted != want_note:
         bad.append("%s: the note that statuses went unread is %s" % (name, "given" if noted else "missing"))
+    if name not in MILESTONE:
+        continue
+    if out.get("milestone", "absent") != MILESTONE[name]:
+        bad.append("%s: milestone %r, want %r" % (name, out.get("milestone", "absent"), MILESTONE[name]))
+    # The stub answers from its fixture whatever the query asks, so only the query
+    # shows the issue's milestone was requested. The board-field fragment names
+    # milestone { title } as well, so its lines are set aside: without that, a
+    # query that drops the issue's milestone still passes.
+    for q in sorted(f for f in os.listdir(d) if f.startswith("query.")):
+        lines = open(os.path.join(d, q)).read().splitlines()
+        if not any("milestone { title }" in l and "ProjectV2ItemField" not in l for l in lines):
+            bad.append("%s: %s does not ask for the issue's milestone" % (name, q))
 print("; ".join(bad) or "ok")
 STATUS_PY
   is_got="$(python3 "$is_tmp/status.py" "$is_tmp" 2>&1)"
   rm -rf "$is_tmp"
   if [[ "$is_got" == ok ]]; then
-    pass "issue status a task's own status is read, and a read refused over it is made once more without it"
+    pass "issue status a task's own status and milestone are read, and a read refused over the status is made once more without it"
   else
-    fail "issue status gh_tasks_board.sh or gh_tasks_show.sh misread the issue status: $is_got"
+    fail "issue status gh_tasks_board.sh or gh_tasks_show.sh misread the issue status or milestone: $is_got"
   fi
 fi
 
