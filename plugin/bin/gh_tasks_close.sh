@@ -24,7 +24,7 @@ Options:
   --owner login          board owner, skipping discovery
   --number N             board number, skipping discovery
   --dry-run              resolve and print what would be sent, writing nothing
-  --public-ok            permit writing to a PUBLIC repository
+  --public-ok            permit writing to a PUBLIC repository or board
   -h, --help             this text
 
 Closing is the one operation here with no undo: reopening is not implemented,
@@ -38,10 +38,13 @@ GitHub gives a closed issue the status matching its reason: Done, Not planned
 or Duplicate. The output reports the issue's status before and after, and a
 status that could not be read is a warning, never a failed close.
 
-This writes nothing to the task's board fields. GitHub's "Item closed"
-workflow, on by default, sets Status when an issue closes. On a board without
-it, a field that tracks state wants setting with gh_tasks_update.sh, which this
-does not guess at.
+This writes nothing to the task's board fields itself. GitHub's "Item closed"
+workflow, on by default, sets Status when an issue closes, on every board
+holding it. On a PUBLIC board that value is world-readable, so a close needs
+--public-ok when any public board holding the task has the workflow on, or
+does not show that it is off. A task on more boards than were read needs it
+too. On a board without the workflow, a field that tracks state wants setting
+with gh_tasks_update.sh, which this does not guess at.
 USAGE
 }
 
@@ -192,13 +195,18 @@ B_TITLE="$(gh_tasks_resolved "$RESOLVED" BOARDTITLE)"
 B_URL="$(gh_tasks_resolved "$RESOLVED" BOARDURL)"
 I_URL="$(gh_tasks_resolved "$RESOLVED" ISSUEURL)"
 I_TITLE="$(gh_tasks_resolved "$RESOLVED" ISSUETITLE)"
-
-gh_tasks_visibility_guard "$DECLARED" "$VIS" "$REPO" "$PUBLIC_OK"
-
-if [[ "$STATE" == "CLOSED" ]]; then
-  echo "Error: issue #$ISSUE is already closed, so nothing was changed." >&2
-  echo "  Its reason is whatever it was closed with; this cannot rewrite it." >&2
-  exit 1
+B_PUBLIC="$(gh_tasks_resolved "$RESOLVED" BOARDPUBLIC)"
+PROJECT_ID="$(gh_tasks_resolved "$RESOLVED" PROJECT)"
+ITEMS_TOTAL="$(gh_tasks_resolved "$RESOLVED" ITEMSTOTAL)"
+BOARD_ITEMS="$(printf '%s\n' "$RESOLVED" | awk -F'\t' '$1 == "BOARDITEM"')"
+ITEMS_READ="$(printf '%s' "$BOARD_ITEMS" | awk 'END { print NR }')"
+# A page that came back full may have left items unread. One that came back
+# short of the total left out items on boards this account cannot see, and a
+# public board is visible to everyone, so those are not public.
+ITEMS_CUT=0
+ITEMS_HIDDEN=0
+if [[ "${ITEMS_TOTAL:-0}" -gt "$ITEMS_READ" ]]; then
+  if [[ "$ITEMS_READ" -ge "$GH_TASKS_ITEMS_PAGE" ]]; then ITEMS_CUT=1; else ITEMS_HIDDEN=1; fi
 fi
 
 WARNINGS=""
@@ -208,7 +216,88 @@ add_warning() {
 }
 
 [[ "$VIS" == "INTERNAL" ]] && add_warning "$REPO is INTERNAL, so this task is visible to everyone in the enterprise"
-[[ -z "$ITEM_ID" ]] && add_warning "issue #$ISSUE is not on board $NUMBER under $LOGIN, so closing it changes no board item"
+if [[ -z "$ITEM_ID" && "$ITEMS_CUT" -eq 1 ]]; then
+  add_warning "issue #$ISSUE was not among the first $ITEMS_READ of its $ITEMS_TOTAL board items, so whether it is on board $NUMBER under $LOGIN is unknown"
+elif [[ -z "$ITEM_ID" ]]; then
+  add_warning "issue #$ISSUE is not on board $NUMBER under $LOGIN, so closing it changes no item there"
+fi
+[[ "$ITEMS_HIDDEN" -eq 1 ]] \
+  && add_warning "GitHub showed $ITEMS_READ of #$ISSUE's $ITEMS_TOTAL board items; the rest are on boards this account cannot see"
+
+# GitHub's "Item closed" workflow sets an item's Status when its issue closes,
+# on every board holding the issue, so a close writes a world-readable field on
+# each public board where the workflow is on. Each such board adds a line said
+# ahead of a refusal, and a warning for when --public-ok lets the close through.
+FIELD_WRITE=0
+G_BOARD="board $NUMBER under $LOGIN"
+CLOSE_CAUSE=""
+# $3 is "maybe" when the issue may not be on the board at all.
+item_closed_on() {
+  local label="board $2 under $1" answer line verb=sets if_on=""
+  if [[ "${3:-}" == maybe ]]; then
+    verb="may set"
+    if_on=", if #$ISSUE is on it"
+  fi
+  if [[ -z "$1" ]]; then
+    label="board $2 (owner unknown)"
+    answer=ownerless
+  else
+    # stdin is the board list the caller loops over.
+    answer="$(gh_tasks_board_workflow "$1" "$2" "item closed" </dev/null)"
+  fi
+  [[ "$answer" == false ]] && return 0
+  case "$answer" in
+    (true)
+      line="Closing #$ISSUE $verb its Status on $label$if_on: that board's Item closed workflow is on."
+      add_warning "$label is PUBLIC and its Item closed workflow is on, so this close $verb #$ISSUE's Status there$if_on, where anyone can read it" ;;
+    (unknown)
+      line="Closing #$ISSUE may set its Status on $label$if_on: its workflow list does not show whether Item closed is on."
+      add_warning "$label is PUBLIC and its workflow list does not show whether Item closed is on, so this close may set #$ISSUE's Status there$if_on, where anyone can read it" ;;
+    (ownerless)
+      line="Closing #$ISSUE may set its Status on $label: GitHub did not say who owns it, so its workflows could not be checked."
+      add_warning "$label is PUBLIC and its workflows could not be checked, so this close may set #$ISSUE's Status there, where anyone can read it" ;;
+    (*)
+      line="Closing #$ISSUE may set its Status on $label$if_on: its workflows could not be read, so whether Item closed is on is unknown; a retry may settle it."
+      add_warning "$label is PUBLIC and its workflows could not be read, so this close may set #$ISSUE's Status there$if_on, where anyone can read it" ;;
+  esac
+  [[ "$FIELD_WRITE" -eq 1 ]] || G_BOARD="$label"
+  FIELD_WRITE=1
+  [[ -n "$CLOSE_CAUSE" ]] && CLOSE_CAUSE="$CLOSE_CAUSE"$'\n'
+  CLOSE_CAUSE="$CLOSE_CAUSE$line"
+}
+if [[ "$STATE" == OPEN ]]; then
+  # An item past the ones read may be this board's.
+  if [[ "$B_PUBLIC" == true && -n "$ITEM_ID" ]]; then
+    item_closed_on "$LOGIN" "$NUMBER"
+  elif [[ "$B_PUBLIC" == true && "$ITEMS_CUT" -eq 1 ]]; then
+    item_closed_on "$LOGIN" "$NUMBER" maybe
+  fi
+  while IFS=$'\t' read -r _ pid pub num owner; do
+    [[ -n "$pid" && "$pid" != "$PROJECT_ID" && "$pub" == true ]] || continue
+    item_closed_on "$owner" "$num"
+  done <<<"$BOARD_ITEMS"
+fi
+G_PUBLIC="$B_PUBLIC"
+[[ "$FIELD_WRITE" -eq 1 ]] && G_PUBLIC=true
+gh_tasks_write_guard "$DECLARED" "$VIS" "$REPO" "$G_PUBLIC" 1 "$FIELD_WRITE" "$PUBLIC_OK" \
+  "$G_BOARD" "$CLOSE_CAUSE"
+
+# The boards past the ones read could include a public one, and a list cut
+# short never counts as showing none.
+if [[ "$STATE" == OPEN && "$ITEMS_CUT" -eq 1 ]]; then
+  if [[ "$PUBLIC_OK" != 1 ]]; then
+    echo "Refusing to write: #$ISSUE is on $ITEMS_TOTAL boards and only $ITEMS_READ were read, so closing it may set its Status on a PUBLIC one through its Item closed workflow." >&2
+    echo "  Pass --public-ok to close it anyway." >&2
+    exit 78
+  fi
+  add_warning "#$ISSUE is on $ITEMS_TOTAL boards and only $ITEMS_READ were read, so this close may set its Status on a PUBLIC one"
+fi
+
+if [[ "$STATE" == "CLOSED" ]]; then
+  echo "Error: issue #$ISSUE is already closed, so nothing was changed." >&2
+  echo "  Its reason is whatever it was closed with; this cannot rewrite it." >&2
+  exit 1
+fi
 
 DUP_ID=""
 if [[ -n "$DUP" ]]; then
@@ -330,7 +419,10 @@ printf '  "issue": %s,\n' "$ISSUE"
 printf '  "title": %s,\n' "${I_TITLE:-null}"
 printf '  "state": "%s",\n' "$STATE"
 printf '  "url": %s,\n' "${I_URL:-null}"
-printf '  "onBoard": %s,\n' "$([[ -n "$ITEM_ID" ]] && echo true || echo false)"
+ON_BOARD=false
+[[ -n "$ITEM_ID" ]] && ON_BOARD=true
+[[ -z "$ITEM_ID" && "$ITEMS_CUT" -eq 1 ]] && ON_BOARD=null
+printf '  "onBoard": %s,\n' "$ON_BOARD"
 printf '  "reason": "%s",\n' "$STATE_REASON"
 printf '  "duplicateOf": %s,\n' "${DUP:-null}"
 printf '  "%s": [%s],\n' "$([[ "$DRY" -eq 1 ]] && echo planned || echo applied)" "$APPLIED"

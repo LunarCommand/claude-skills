@@ -675,19 +675,8 @@ if [[ -n "$NOTE" ]]; then
   fi
 fi
 
-# The Auto-close workflow closes the issue about a second after the Status
-# write, and nothing in the mutation's answer says so. The state is read again a
-# few times, and only after a Status change on a board that may close.
 if [[ "$DRY" -eq 0 && "$STATUS_SET" -eq 1 && "$AUTOCLOSE" != false && "$STATE" == OPEN ]]; then
-  NOW=""
-  for _ in 1 2 3 4 5; do
-    sleep 1
-    NOW="$(gh_tasks_api -f owner="${REPO%%/*}" -f name="${REPO#*/}" -F num="$ISSUE" \
-      -f query='query($owner: String!, $name: String!, $num: Int!) {
-        repository(owner: $owner, name: $name) { issue(number: $num) { state } }
-      }' --jq '.data.repository.issue.state // ""' 2>/dev/null)" || NOW=""
-    [[ "$NOW" == CLOSED ]] && break
-  done
+  NOW="$(gh_tasks_await_close "$REPO" "$ISSUE")"
   if [[ "$NOW" == CLOSED ]]; then
     STATE=CLOSED
     if [[ -n "$NOTE" ]]; then
@@ -698,6 +687,7 @@ if [[ "$DRY" -eq 0 && "$STATUS_SET" -eq 1 && "$AUTOCLOSE" != false && "$STATE" =
     [[ "$HAVE_STATUS" -eq 1 ]] \
       && add_warning "#$ISSUE had the status '$ST_NAME' before it closed, and closing may have replaced it"
   elif [[ -z "$NOW" ]]; then
+    STATE=""
     add_warning "could not read #$ISSUE's state after the change, so whether the board closed it is unknown"
   fi
 fi
@@ -712,7 +702,7 @@ printf '  "repo": "%s",\n' "$REPO"
 printf '  "visibility": "%s",\n' "$VIS"
 printf '  "issue": %s,\n' "$ISSUE"
 printf '  "title": %s,\n' "${I_TITLE:-null}"
-printf '  "state": "%s",\n' "$STATE"
+printf '  "state": %s,\n' "$([[ -n "$STATE" ]] && gh_tasks_json_string "$STATE" || echo null)"
 printf '  "url": %s,\n' "${I_URL:-null}"
 printf '  "onBoard": %s,\n' "$([[ -n "$ITEM_ID" ]] && echo true || echo false)"
 printf '  "%s": [%s],\n' "$([[ "$DRY" -eq 1 ]] && echo planned || echo applied)" "$APPLIED"

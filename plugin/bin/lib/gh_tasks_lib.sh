@@ -205,11 +205,17 @@ gh_tasks_expand() {
   [[ "${2:-}" == nostatus ]] && status=""
   doc="${doc//__FIELDPAGE__/$page}"
   doc="${doc//__ISSUESTATUS__/$status}"
+  doc="${doc//__ITEMSPAGE__/$GH_TASKS_ITEMS_PAGE}"
   printf '%s' "${doc//__FIELDVALUES__/$GH_TASKS_FIELD_VALUES}"
 }
 
-# A per-call stderr file, removed by the caller's EXIT trap as well as here, so
-# a signal arriving mid-call cannot leak it.
+# How many of an issue's board items the resolve reads. Only a full page can
+# leave items unread.
+GH_TASKS_ITEMS_PAGE=20
+
+# A per-call stderr file, removed once the call returns. The caller's EXIT trap
+# removes it too, but only for a call made in the main shell: most calls run
+# inside a $( ), where a signal arriving mid-call can leave it behind.
 GH_TASKS_ERR=""
 gh_tasks_cleanup() {
   [[ -n "$GH_TASKS_ERR" ]] && rm -f "$GH_TASKS_ERR"
@@ -550,9 +556,17 @@ GH_TASKS_RESOLVE_QUERY='query($login: String!, $num: Int!, $owner: String!, $nam
       state
       url
       parent { number }
-      projectItems(first: 20) {
+      projectItems(first: __ITEMSPAGE__) {
         totalCount
-        nodes { id project { id number } }
+        nodes {
+          id
+          project {
+            id
+            number
+            public
+            owner { ... on Organization { login } ... on User { login } }
+          }
+        }
       }
     }
   }
@@ -590,7 +604,9 @@ GH_TASKS_RESOLVE_JQ='
     "ISSUEURL\t\($r.issue.url | tojson)",
     "ISSUETITLE\t\($r.issue.title | tojson)",
     (($r.issue.projectItems.nodes // [])[]
-      | select(.project.id == ($p.id // "")) | "ITEM\t\(.id)")
+      | select(.project.id == ($p.id // "")) | "ITEM\t\(.id)"),
+    (($r.issue.projectItems.nodes // [])[] | .project
+      | "BOARDITEM\t\(.id)\t\(.public // false)\t\(.number)\t\(.owner.login // "")")
   end)'
 
 # A GraphQL String! variable is passed with -f, never -F: -F parses what looks
@@ -940,8 +956,9 @@ gh_tasks_visibility_guard() {
 # visible as the board, whatever the issue's repository; anything written to the
 # issue is as visible as the repository. $5 and $6 are 1 when the write touches
 # the issue or the board's fields, and $8 names the board in a refusal. $9, when
-# given, is printed ahead of either visibility refusal: it says the write can
-# close the issue, which a refusal would otherwise hide.
+# given, is printed ahead of either visibility refusal: it names what makes the
+# write reach a public place, such as a workflow that closes the issue or sets
+# a board's Status, which a refusal would otherwise hide.
 gh_tasks_write_guard() {
   local declared="$1" vis="$2" repo="$3" board_public="$4"
   local issue_write="$5" field_write="$6" ok="$7" board="$8" cause="${9:-}" repo_ok=1 mismatch=0
@@ -965,11 +982,11 @@ gh_tasks_write_guard() {
   fi
 }
 
-# Prints true when board $2 under $1 has GitHub's built-in "Auto-close issue"
-# workflow on, which closes an issue when its Status reaches the done value the
-# board names, and unreadable when the workflows could not be read at all. The
-# API says whether the workflow is on but not which value triggers it.
-gh_tasks_board_autocloses() {
+# Prints true when board $2 under $1 has the built-in workflow named $3 on,
+# false only when it is listed and off, unknown otherwise, and unreadable when
+# the workflows could not be read at all. The API says whether a workflow is on
+# but not which value it watches or sets.
+gh_tasks_board_workflow() {
   local out="" status=0
   out="$(gh_tasks_api -f login="$1" -F num="$2" \
     -f query='query($login: String!, $num: Int!) {
@@ -981,20 +998,42 @@ gh_tasks_board_autocloses() {
     }' --jq '(.data.repositoryOwner.projectV2.workflows.nodes // [])[]
       | "WORKFLOW\t\(.enabled)\t\(.name | gsub("[\r\n]"; "\ufffd"))"' 2>/dev/null)" || status=$?
   if [[ "$status" -ne 0 ]]; then printf 'unreadable'; return 0; fi
-  gh_tasks_autoclose_pick "$out"
+  gh_tasks_workflow_pick "$out" "$3"
 }
 
-# Decides from the WORKFLOW lines in $1: true when an Auto-close workflow is
-# listed and on, false only when one is listed and off, and unknown otherwise.
-# A missing entry can be a failed read, a list cut short, or a token shown no
-# workflows, so it never counts as off.
-gh_tasks_autoclose_pick() {
-  printf '%s\n' "$1" | awk -F'\t' '
+# "Auto-close issue" closes an issue when its Status reaches the done value the
+# board names.
+gh_tasks_board_autocloses() {
+  gh_tasks_board_workflow "$1" "$2" "auto-close issue"
+}
+
+# Decides from the WORKFLOW lines in $1 whether the workflow named $2 is on,
+# matching the name case-insensitively. A missing entry can be a failed read, a
+# list cut short, or a token shown no workflows, so it never counts as off.
+gh_tasks_workflow_pick() {
+  printf '%s\n' "$1" | awk -F'\t' -v want="$2" '
     $1 == "WORKFLOW" {
       name = $3; for (i = 4; i <= NF; i++) name = name "\t" $i
-      if (tolower(name) == "auto-close issue") { seen = 1; if ($2 == "true") on = 1 }
+      if (tolower(name) == tolower(want)) { seen = 1; if ($2 == "true") on = 1 }
     }
     END { print (on ? "true" : (seen ? "false" : "unknown")) }'
+}
+
+# Prints CLOSED once issue $2 in repository $1 reads as closed, checking up to
+# five times a second apart, or else what the last check read: OPEN, or nothing
+# when it failed. A board workflow closes an issue about a second after the
+# write that triggers it, and nothing in that write's answer says so.
+gh_tasks_await_close() {
+  local now="" _
+  for _ in 1 2 3 4 5; do
+    sleep 1
+    now="$(gh_tasks_api -f owner="${1%%/*}" -f name="${1#*/}" -F num="$2" \
+      -f query='query($owner: String!, $name: String!, $num: Int!) {
+        repository(owner: $owner, name: $name) { issue(number: $num) { state } }
+      }' --jq '.data.repository.issue.state // ""' 2>/dev/null)" || now=""
+    [[ "$now" == CLOSED ]] && break
+  done
+  printf '%s' "$now"
 }
 
 # Prints 1 when a write counts as writing to the issue: $1 is 1 for a write
